@@ -1,7 +1,6 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}"
-export MACOSX_DEPLOYMENT_TARGET=14.0
 mkdir -p dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

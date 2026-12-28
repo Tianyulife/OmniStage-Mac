@@ -6,7 +6,7 @@ receiver_app="${OST_APP_DIR:-$PWD/dist}/OmniStage spatial receiver.app"
 mkdir -p "$receiver_app/Contents/MacOS" "$receiver_app/Contents/Resources"
 [[ -f App/Assets/AppIcon.icns ]] || { xcrun swift Scripts/make-icon.swift App/Assets; iconutil -c icns App/Assets/AppIcon.iconset -o App/Assets/AppIcon.icns; }
 cp App/Assets/AppIcon.icns "$receiver_app/Contents/Resources/AppIcon.icns"
-xcrun swiftc -swift-version 5 -parse-as-library -O App/ReceiverApp.swift App/PairingDiscovery.swift App/LogStore.swift Sources/L2Interfaces.swift -I Sources/CAuthorization -o "$receiver_app/Contents/MacOS/SpatialAudioReceiver" -framework SwiftUI -framework AppKit -framework CoreAudio -framework Security
+xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -swift-version 5 -parse-as-library -O App/ReceiverApp.swift App/PairingDiscovery.swift App/LogStore.swift Sources/L2Interfaces.swift -I Sources/CAuthorization -o "$receiver_app/Contents/MacOS/SpatialAudioReceiver" -framework SwiftUI -framework AppKit -framework CoreAudio -framework Security
 cp .build/ost-l2-capture "$receiver_app/Contents/MacOS/ost-l2-capture"
 cp .build/ost-receiver "$receiver_app/Contents/MacOS/ost-receiver"
 cat > "$receiver_app/Contents/Info.plist" <<'PLIST'
