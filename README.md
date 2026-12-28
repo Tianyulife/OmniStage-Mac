@@ -1,0 +1,73 @@
+# OmniStage spatial receiver — OST-L2/1
+
+原生 Mac App 通过雷电原始 Ethernet 帧接收 Windows 对象 PCM，经 Apple AUSpatialMixer 和 Core Audio HALOutput 输出到系统默认设备。当前界面只提供 **OST-L2/1**；没有 IP、TCP/UDP、端口、mDNS 或配对密钥入口，不会自动回退 Wi-Fi。
+
+## 安装
+
+从 [GitHub Releases](https://github.com/Tianyulife/OmniStage-Mac/releases/latest) 下载 Apple Silicon 版 DMG，打开后将应用拖入 Applications。需要 macOS 14 或更新版本、雷电连接和单独提供的 Windows OST-L2/1 发送端。应用使用本地临时签名，未经 Apple 公证，macOS 可能阻止首次启动。
+
+## 从源码启动
+
+```sh
+./build-app.sh
+open "dist/OmniStage spatial receiver.app"
+```
+
+1. Windows 启动新版 `SpatialObjectSender-L2.exe`，选择雷电网卡。
+2. Mac 选择已连接的雷电接口（例如 en2），或只有雷电成员的网桥。普通网卡会被拒绝。
+3. 选择播放缓冲（默认 40 ms，可选 20/30/40/60/100 ms），再选择 Mac 输出缓冲（默认 512 帧，可选 256 帧）。应用会记住选择，断开后可修改。48 kHz 下两档的回调周期分别约为 10.67 ms 和 5.33 ms。连接后界面显示设备实际帧数，若设备未采用所选值会以橙色提示。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
+4. 在 Windows 核对 Mac 接收端 MAC 后，点击“确认连接并发送”。Mac 日志会显示双方 MAC 和会话。
+
+多端口雷电网桥不一定是物理独占链路，优先选择实际接线对应的 enX。未授权时 macOS 可能隐藏 MAC，界面显示“授权后读取本机 MAC”；不使用占位 MAC 发包。
+
+## 接收实现
+
+- 系统 libpcap/BPF，`pcap_create`、immediate mode、4 MiB 内核缓冲，过滤 EtherType `0x88B5` 和本机发出的帧；独立收发句柄。MTU 1500，分片 payload 1444 字节。
+- 发现广播 DISCOVER，每 500 ms 重试；验证 OFFER 的 nonce、协议、raw/Float32 格式，绑定对端 MAC 和 session。START 发送三份。仅当前会话、当前源/目标 MAC 的数据进入重组。
+- 分片 CRC32、编号/偏移/总长/时间戳一致性校验，支持乱序和相同重复片。重组上限 16 条 / 8 MiB，50 ms 超时，不等待前一条缺片记录。完成高序号后忽略迟到低序号和重复记录。
+- 独立网络进程持续读取、重组；完整记录队列上限 64 条 / 8 MiB，拥塞时丢弃旧记录。通过匿名管道把完整记录及本地接收时间交给当前用户的渲染进程。渲染不会阻塞 BPF 读取。
+- OST/2 记录边界和内外 sequence 检查；只接受 raw Float32 LE，逐块 SHA256 校验，无压缩、HMAC 或密码认证。MAC/session 只用于过滤，不提供身份认证或加密。
+- 每 250 ms PING/PONG，3 秒无有效回应失活；RTT 来自同一台 Mac 的单调时钟回显，不将 Windows 时间戳直接减 Mac 时间当作单向延迟。PING 不确认音频，不触发重传。
+- `start_frame` 缺口留静音，不重复上一块。小缺口推进输出时间线，超过 250 ms（按发送端 48 kHz 计算为 12,000 帧）则重新锚定至所选播放缓冲。多流欠载、提交超时或大缺口仅恢复受影响的流，保留其他流已混合的音频。整体积压追赶仍作用于共享输出。L2 播放积压上限为 max(目标 + 40 ms, 80 ms)，超过同一时限的陈旧周期跳过播放；完整收到的 PCM 仍计入 END 校验。QUANTUM 的完整属性快照恢复对象状态，遗漏生命周期事件不会导致永久等待。
+- 显示 L2 RTT、sequence 缺口、缺片超时、中继队列深度（每秒采样）、队列丢弃、播放缓冲和解码耗时。播放跳过时长包含各流过期音频的累计时长和共享输出追赶时长，多流同时过期时可能超过实际静音时长。收到 END 后报告 `hash_match`；false 表示收到的累计 PCM 与发送端声明不同，不宣称全量无损验收。
+
+断开时停止用户渲染进程，特权捕获进程检测该 PID 消失后退出；App 意外退出也会关闭管道使捕获进程结束。不改变系统 IPv4/IPv6 配置，网络仍可用于其他应用。
+
+## 缓冲与诊断
+
+默认开启「自适应缓冲与积压追赶」。欠载后目标每次增加 10 ms，每秒最多增加一次，额外缓冲最多 40 ms，界面目标不超过 100 ms。连续 10 秒无欠载后，目标每 5 秒降低 5 ms，直到恢复所选值。关闭此开关使用固定目标，积压超过上限时终止会话。
+
+接收状态每约 1 秒统计一次，界面每 2 秒刷新。对象输入峰值按流 ID、对象 ID 和类型统计，最多记录 128 项。仅统计进入渲染的周期。LFE 对象块数为 0 表示该区间没有收到进入渲染的 type 16。输入为零时检查发送端，增益后为零时检查对象增益和无效数据。输出为 n/a 表示设备没有独立 LFE。输出取自 HAL 回调，与输入有缓冲时间差，不能按单个区间判定丢音。
+
+动态对象暂时缺席时保留映射，显式结束时释放。64 路全占用时只回收本周期没有出现的最久未用对象。输入分配优先使用空闲时间最长的通道，复用前重置该输入的空间状态。接收端逐块检查对象 PCM 长度、顺序和连续覆盖范围。
+
+## 渲染与输出
+
+接收器不再额外调节主音量或静音，旧版保存的音量设置不再生效。播放前请确认系统或外接设备的音量。
+
+每次连接读取系统默认输出设备的声道布局、顺序及采样率。现有 `Dolby_5.1.2` 为 8 声道：L、R、C、LFE、Ls、Rs、Ltm、Rtm。保留 Core Audio HALOutput 多声道链路与采样时钟漂移补偿。
+
+Windows 动态坐标转换为 `atan2(x,-z)` 方位角、`atan2(y,hypot(x,z))` 仰角。静态 Bed 已覆盖 Windows 的全部 17 种已定义类型，使用本地 Wine 相同的标签、底部坐标和 AmbienceBed 总线；LFE 独立。四个底部类型 8192/16384/32768/65536 使用明确的 Core Audio 直角坐标，131072 使用 CenterSurround；Windows 元数据中的未知 position 不会被改写。当前 5.1.2 没有底部和后中置实体扬声器，交由原生混音器折叠到现有扬声器，而非静音丢弃。额外距离衰减及混响关闭，effective_gain 仅施加一次。未知坐标/增益、非有限采样值在渲染层静音，传输层保留原始位模式。完整物理扬声器链路和逐声道 Bed 校准仍需实机验证。
+
+## 检查
+
+```sh
+./build.sh
+.build/ost-l2-capture --test-relay
+.build/ost-receiver --test-recovery
+python3 Tests/l2_integration.py
+python3 Tests/compare_wine_spatial.py  # 需要相邻目录 ../wine 中的配套 Wine 源码
+.build/ost-receiver --test-object-recovery
+.build/ost-receiver --test-bed-coverage
+.build/ost-l2-capture --list
+```
+
+测试交叉使用随包 Python 实现验证 Swift 的分片格式、CRC、乱序/重复/超时、内存边界，并通过实际原生接收解码与 Core Audio 管线检查精确 Float32 位模式、缺口、END 丢失语义，以及 40 ms 目标 / 80 ms 积压上限下的播放追赶。此类本地测试不能代替 Windows–Mac 双端原始帧验收。
+
+规范见 [OST_PROTOCOL.md](OST_PROTOCOL.md)，原始资料及校验器在 `Reference/OST-L2/`。旧 OST/1 代码仅留作历史回归，旧说明在 `Reference/OST/Legacy-README.md`，不用于当前 App 接入。
+
+日志保存在 `~/Library/Logs/SpatialAudioReceiver/`；按 2 MiB 轮转、总量 10 MiB、保留 7 天，界面每 2 秒刷新且无动画。
+
+播放缓冲仅代表 Mac 内部排队。设备回调大小、发送端捕获/编码及 Dolby 后续链路仍会增加听感延迟，RTT 不能直接作为单向或端到端延迟。20 ms 档对调度抖动更敏感，可改回 40/60/100 ms。
+
+17 类 Bed 已以离线原生渲染验证：新增 5 类非零输出、左右前后分布、后中置双环绕折叠、增益仅施加一次、不泄漏至 LFE、多个同类对象只叠加一次。独立 Wine 标注/坐标参考一致，原有 12 类与修改前绝对能量一致。测试不创建 HALOutput、不播放测试信号；实际物理声场听感仍需实机逐声道验证。

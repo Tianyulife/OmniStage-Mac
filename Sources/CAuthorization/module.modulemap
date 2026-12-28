@@ -1,0 +1,1 @@
+module CAuthorization [system] { header "shim.h" link framework "Security" export * }

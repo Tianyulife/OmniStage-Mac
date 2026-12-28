@@ -1,0 +1,10 @@
+.build/
+logs/
+__pycache__/
+
+dist/
+
+.DS_Store
+*.pyc
+.env
+.env.local

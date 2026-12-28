@@ -1,0 +1,45 @@
+Mac 接收端静态声道覆盖情况（Windows 侧交接）
+日期：2026-12-09
+
+背景与边界
+本次“完全没有声音”的原因已确认是 Mac 被静音，不是捕获或传输失败。
+以下是此前只读检查发现的独立声道覆盖限制。Mac 开发端可能正在更新，请先核对当前源码，不要直接按旧行号修改。
+
+实测证据
+1. Windows audiodg 主渲染路径在12秒内调用1200次，SetAudioObject提交19200个对象块，采样峰值约0.30。
+2. 额外检查的 MultiSourceHrtfRenderer / MultiChannelRenderer 在该轮没有调用，未发现声音走了遗漏渲染分支的证据。
+3. 对雷电0x88B5实际发送帧作被动采样，100个周期中以下16种静态type均存在：
+   2, 4, 8, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072。
+   PCM为非零，effective_gain约0.982597；Windows没有因未知type删掉这些音频。
+4. Mac当时的运行日志显示 objects=16，渲染缓冲 device_peak 约0.21，说明并非全零输出。
+
+此前发现的 Mac 代码
+文件：Sources/main.swift
+约210行：
+  bedTypes = [2,4,8,16,32,64,128,256,512,1024,2048,4096]
+约290行：
+  type != 1 && !bedTypes.contains(type)
+  记录 "OST unknown Bed type=...; retained in transport verification, muted for rendering"
+  随后 continue，保留传输校验但不渲染该对象。
+
+未覆盖的5种 Windows AudioObjectType（依据本机 Windows SDK spatialaudioclient.h）
+8192   = AudioObjectType_BottomFrontLeft  底部前左
+16384  = AudioObjectType_BottomFrontRight 底部前右
+32768  = AudioObjectType_BottomBackLeft   底部后左
+65536  = AudioObjectType_BottomBackRight  底部后右
+131072 = AudioObjectType_BackCenter      后中置
+
+当时采样到这5类的峰值分别约为：
+8192: 0.0059064；16384: 0.0076596；32768: 0.0002146；65536: 0.0007589；131072: 0.0003350。
+这些是特定采样场景的数值，不代表全部游戏场景的最大响度。
+
+建议 Mac 侧处理
+1. 先确认当前版本是否已经补齐这些type。
+2. 若仍未覆盖，可增加正确的Core Audio声道标签和输入布局；或根据已核验的声道定义转成有明确位置的Spatial Mixer输入。
+3. 不要只向bedTypes加入数字：bedLabels、输入格式、回调声道索引、测试和实际扬声器适配需要同步处理。
+4. 不支持直接对应的实体扬声器时，应定义明确的渲染/折叠策略，避免静默丢弃；不要把未知位置假设成已知坐标。
+5. 使用逐声道测试信号验证方向、增益、是否重复混入以及原有12种声道是否回归正常。
+
+范围
+这项覆盖修正应在Mac渲染端完成。Windows原始Float32 PCM、type和有效增益已经发送，当前无需修改Windows捕获或OST-L2封装。
+缺失声道不是此次Mac静音问题的根因，也不能单凭这些观察断言所有GTA音效均为独立动态对象。
