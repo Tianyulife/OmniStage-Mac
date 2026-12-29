@@ -149,7 +149,9 @@ final class L2RelayQueue {
             let nonce=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
             let zero=Data(repeating:0,count:16),broadcast=Data(repeating:255,count:6)
             func control(_ kind:Int,_ peer:Data,_ session:Data,_ value:[String:Any]) throws {
-                try pcap.send(l2Frames(destination:peer,source:local,kind:kind,session:session,sequence:0,payload:JSONSerialization.data(withJSONObject:value)))
+                try autoreleasepool {
+                    try pcap.send(l2Frames(destination:peer,source:local,kind:kind,session:session,sequence:0,payload:JSONSerialization.data(withJSONObject:value)))
+                }
             }
             var peer:Data?,session:Data?,nextDiscover=0.0
             let discoveryEnd=ProcessInfo.processInfo.systemUptime+30
@@ -207,7 +209,7 @@ final class L2RelayQueue {
                         var value=Data(capacity:8+packet.count);value.l2Append(DispatchTime.now().uptimeNanoseconds,8);value.append(packet)
                         window.insert(f.sequence,data:value,now:now)
                     } else if [5,6,7].contains(f.kind) {
-                        guard let j=try JSONSerialization.jsonObject(with:f.payload) as? [String:Any] else {continue}
+                        guard let j=try autoreleasepool(invoking: { try JSONSerialization.jsonObject(with:f.payload) as? [String:Any] }) else {continue}
                         if f.kind==5,let echo=j["echo_ns"] as? String {lastPeer=now;try control(6,remote,sid,["echo_ns":echo])}
                         else if f.kind==6,let echo=j["echo_ns"] as? String,let sent=pings.removeValue(forKey:echo) {lastPeer=now;rtt=(now-sent)*1000}
                         else if f.kind==7 {if drain(now,force:true) {break};throw L2Failure("发送端结束 L2 会话")}

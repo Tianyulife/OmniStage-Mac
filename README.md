@@ -1,8 +1,16 @@
-# OmniStage Mac · v0.3.0
+# OmniStage Mac · v0.3.1
 
 原生 Mac App 通过雷电原始 Ethernet 帧接收 Windows 普通 PCM 和空间音频对象，经 Apple AUSpatialMixer 和 Core Audio HALOutput 输出到系统默认设备。当前界面只提供 **OST-L2/1**；没有 IP、TCP/UDP、端口、mDNS 或配对密钥入口，不会自动回退 Wi-Fi。
 
-**[下载 Mac v0.3.0 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.3.0/OmniStage-Mac-0.3.0-arm64.dmg)** · [下载 Windows v1.2.0 x64 ZIP](https://github.com/Tianyulife/OmniStage-Windows/releases/download/v1.2.0/OmniStage-Gum-x64.zip) · [Windows 使用说明](https://github.com/Tianyulife/OmniStage-Windows/blob/main/docs/使用说明.md)
+**[下载 Mac v0.3.1 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.3.1/OmniStage-Mac-0.3.1-arm64.dmg)** · [下载 Windows v1.2.0 x64 ZIP](https://github.com/Tianyulife/OmniStage-Windows/releases/download/v1.2.0/OmniStage-Gum-x64.zip) · [Windows 使用说明](https://github.com/Tianyulife/OmniStage-Windows/blob/main/docs/使用说明.md)
+
+## v0.3.1 更新
+
+- 修复长时间接收时 JSON 临时对象累积造成的内存增长。
+- 常规指标约每 5 秒更新，连接状态和回调异常即时显示。详细峰值和处理耗时可通过「打开诊断日志」查看。
+- 减少写入日志时的目录扫描，保留原有轮转和容量限制。
+
+升级时退出旧版，用 DMG 中的应用替换旧应用。已保存的缓冲设置会保留，Windows v1.2.0 发送端无需更新。
 
 ## 安装与连接
 
@@ -13,7 +21,7 @@
 
 1. Windows 启动 `OST-Gum-Batch.exe`，选择雷电网卡并开始监听。首次连接建议关闭游戏对象模式，先测试普通 PCM。
 2. Mac 选择已连接的雷电接口（例如 en2），或只有雷电成员的网桥。普通网卡会被拒绝。
-3. 选择播放缓冲（默认 10 ms，可选 5/10/20/30/40/60/100 ms），再选择 Mac 输出缓冲（可选 32/64/128/256/512 帧，默认 64 帧）。升级会保留已保存的档位，断开后可修改。48 kHz 下这五档的回调周期依次约为 0.67、1.33、2.67、5.33 和 10.67 ms。连接时先显示设备报告值。播放期间约每秒统计一次实际回调，显示最近一次的帧数、区间回调次数和与所选档位不符的次数。橙色表示回调缺失或帧数不符。日志可搜索 `HAL callbacks`。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
+3. 选择播放缓冲（默认 10 ms，可选 5/10/20/30/40/60/100 ms），再选择 Mac 输出缓冲（可选 32/64/128/256/512 帧，默认 64 帧）。升级会保留已保存的档位，断开后可修改。48 kHz 下这五档的回调周期依次约为 0.67、1.33、2.67、5.33 和 10.67 ms。连接时先显示设备报告值。播放期间约每秒统计一次实际回调，界面显示实测帧数，发生不匹配时显示次数。橙色表示回调缺失或帧数不符。日志可搜索 `HAL callbacks`。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
 4. 在 Windows 核对 Mac 接收端 MAC 后，点击“确认连接并发送”。Mac 日志会显示双方 MAC 和会话。
 
 5. 播放音频确认有声。如需游戏空间对象，在 Windows 停止监听、启用游戏对象模式，再重新监听并连接。播放支持空间音效的内容，确认发送端显示“空间对象 + PCM”。v1.2.0 对象采集要求 `audioeng.dll` 10.0.26100.10248 且校验值匹配。其他版本可关闭对象模式使用普通 PCM。
@@ -38,7 +46,7 @@ open "dist/OmniStage spatial receiver.app"
 - OST/2 记录边界和内外 sequence 检查；只接受 raw Float32 LE，逐块 SHA256 校验，无压缩、HMAC 或密码认证。MAC/session 只用于过滤，不提供身份认证或加密。
 - 每 250 ms PING/PONG，3 秒无有效回应失活；RTT 来自同一台 Mac 的单调时钟回显，不将 Windows 时间戳直接减 Mac 时间当作单向延迟。PING 不确认音频，不触发重传。
 - `start_frame` 缺口留静音，不重复上一块。小缺口推进输出时间线，超过 250 ms（按发送端 48 kHz 计算为 12,000 帧）则重新锚定至所选播放缓冲。多流欠载、提交超时或大缺口仅恢复受影响的流，保留其他流已混合的音频。整体积压追赶仍作用于共享输出。L2 播放积压上限为 max(目标 + 40 ms, 80 ms)，超过同一时限的陈旧周期跳过播放；完整收到的 PCM 仍计入 END 校验。QUANTUM 的完整属性快照恢复对象状态，遗漏生命周期事件不会导致永久等待。
-- 显示 L2 RTT、sequence 缺口、缺片超时、中继队列深度（每秒采样）、队列丢弃、播放缓冲和解码耗时。播放跳过时长包含各流过期音频的累计时长和共享输出追赶时长，多流同时过期时可能超过实际静音时长。收到 END 后报告 `hash_match`；false 表示收到的累计 PCM 与发送端声明不同，不宣称全量无损验收。
+- 日志记录 L2 RTT、sequence 缺口、缺片超时、中继队列深度（每秒采样）、队列丢弃、播放缓冲和解码耗时。播放跳过时长包含各流过期音频的累计时长和共享输出追赶时长，多流同时过期时可能超过实际静音时长。收到 END 后报告 `hash_match`；false 表示收到的累计 PCM 与发送端声明不同，不宣称全量无损验收。
 
 断开时停止用户渲染进程，特权捕获进程检测该 PID 消失后退出；App 意外退出也会关闭管道使捕获进程结束。不改变系统 IPv4/IPv6 配置，网络仍可用于其他应用。
 
@@ -46,11 +54,11 @@ open "dist/OmniStage spatial receiver.app"
 
 已连接但无声时，先检查 Windows 发送静音和音量，再检查 Mac 默认输出设备和音量。断音时，对照 Windows 的过期、溢出计数与 Mac 同一时段的缺片、欠载记录。
 
-v0.3.0 的捕获、中继、管道转发和播放线程分别申请 Mach 实时调度。日志中搜索 `L2 Mach RT`，`verified` 表示系统回读参数与请求一致，`unverified` 表示未能确认。若请求被拒绝，线程继续使用 QoS 调度。
+v0.3.1 的捕获、中继、管道转发和播放线程分别申请 Mach 实时调度。日志中搜索 `L2 Mach RT`，`verified` 表示系统回读参数与请求一致，`unverified` 表示未能确认。若请求被拒绝，线程继续使用 QoS 调度。
 
 默认开启「自适应缓冲与积压追赶」。欠载后目标每次增加 10 ms，每秒最多增加一次，额外缓冲最多 40 ms，界面目标不超过 100 ms。连续 10 秒无欠载后，目标每 5 秒降低 5 ms，直到恢复所选值。关闭此开关使用固定目标，积压超过上限时终止会话。
 
-接收状态每约 1 秒统计一次，界面每 2 秒刷新。对象输入峰值按流 ID、对象 ID 和类型统计，最多记录 128 项。仅统计进入渲染的周期。LFE 对象块数为 0 表示该区间没有收到进入渲染的 type 16。输入为零时检查发送端，增益后为零时检查对象增益和无效数据。输出为 n/a 表示设备没有独立 LFE。输出取自 HAL 回调，与输入有缓冲时间差，不能按单个区间判定丢音。
+接收状态每约 1 秒统计一次，界面主要指标约每 5 秒更新一次，连接状态和回调异常即时显示。点击「打开诊断日志」可查看详细数据。日志中的对象输入峰值按流 ID、对象 ID 和类型统计，最多记录 128 项。仅统计进入渲染的周期。LFE 对象块数为 0 表示该区间没有收到进入渲染的 type 16。输入为零时检查发送端，增益后为零时检查对象增益和无效数据。输出为 n/a 表示设备没有独立 LFE。输出取自 HAL 回调，与输入有缓冲时间差，不能按单个区间判定丢音。
 
 动态对象暂时缺席时保留映射，显式结束时释放。64 路全占用时只回收本周期没有出现的最久未用对象。输入分配优先使用空闲时间最长的通道，复用前重置该输入的空间状态。接收端逐块检查对象 PCM 长度、顺序和连续覆盖范围。
 
@@ -82,7 +90,7 @@ xcrun swiftc -I Sources/CZlib Sources/L2Protocol.swift Tests/L2ProtocolTests.swi
 
 当前规范见 [OST_PROTOCOL.md](OST_PROTOCOL.md)。`Reference/` 中的历史资料仅供对照，文中提及的旧脚本不随仓库提供。
 
-日志保存在 `~/Library/Logs/SpatialAudioReceiver/`；按 2 MiB 轮转、总量 10 MiB、保留 7 天，界面每 2 秒刷新且无动画。
+日志保存在 `~/Library/Logs/SpatialAudioReceiver/`；按 2 MiB 轮转、总量 10 MiB、保留 7 天。
 
 播放缓冲仅代表 Mac 内部排队。设备回调大小、发送端捕获/编码及 Dolby 后续链路仍会增加听感延迟，RTT 不能直接作为单向或端到端延迟。建议先用 10 ms 和 64 帧。若频繁欠载，可将播放缓冲提高到 20 或 40 ms，输出缓冲提高到 128 或 256 帧。
 

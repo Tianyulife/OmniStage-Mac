@@ -115,7 +115,9 @@ final class Wire {
         let start=ProcessInfo.processInfo.systemUptime
         if isL2 {
             var record=RawRecord(kind:packet.kind,payload:packet.payload,arrived:packet.arrived,sequence:packet.sequence)
-            record.decoded=try decodeOST(packet.payload,kind:packet.kind,rawOnly:true)
+            // The L2 worker runs for the whole session. Drain Foundation's
+            // temporary JSON objects after each record, retaining the decoded result.
+            record.decoded=try autoreleasepool { try decodeOST(packet.payload,kind:packet.kind,rawOnly:true) }
             record.decodeMS=(ProcessInfo.processInfo.systemUptime-start)*1000
             return record
         }

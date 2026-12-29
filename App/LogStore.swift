@@ -11,6 +11,7 @@ final class ReceiverLogStore: @unchecked Sendable {
     private let retentionDays:Int
     private let now:()->Date
     private var handle:FileHandle?
+    private var archiveBytes:Int?
     private var bytes=0
     private var openedDay:Date?
     private var timer:DispatchSourceTimer?
@@ -39,7 +40,10 @@ final class ReceiverLogStore: @unchecked Sendable {
                 try self.prepare()
                 if self.bytes+entry.count>self.fileLimit { try self.rotate(); try self.prepare() }
                 try self.handle?.write(contentsOf:entry); self.bytes += entry.count
-                try self.prune()
+                // Archives only change on rotation or maintenance.
+                if self.bytes + (self.archiveBytes ?? self.totalLimit) > self.totalLimit {
+                    try self.prune()
+                }
             } catch {
                 // Logging failure must not stop audio or repeatedly publish UI errors.
                 try? self.handle?.close(); self.handle=nil
@@ -53,9 +57,10 @@ final class ReceiverLogStore: @unchecked Sendable {
         catch { try? handle?.close(); handle=nil }
     }
     private func prepare() throws {
-        try fm.createDirectory(at:directory,withIntermediateDirectories:true)
         let date=now()
         if handle==nil {
+            try fm.createDirectory(at:directory,withIntermediateDirectories:true)
+            archiveBytes=nil
             if !fm.fileExists(atPath:fileURL.path) { guard fm.createFile(atPath:fileURL.path,contents:nil) else { throw CocoaError(.fileWriteUnknown) } }
             let attrs=try fm.attributesOfItem(atPath:fileURL.path)
             bytes=(attrs[.size] as? NSNumber)?.intValue ?? 0
@@ -93,5 +98,6 @@ final class ReceiverLogStore: @unchecked Sendable {
         for file in archives.sorted(by:{$0.date<$1.date}) where total>totalLimit {
             try fm.removeItem(at:file.url); total -= file.size
         }
+        archiveBytes=total-bytes
     }
 }

@@ -36,9 +36,11 @@ struct OutputInfo {
         return info
     }
 }
-struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
 @MainActor final class ReceiverModel: ObservableObject {
-    private static let fieldPattern=try! NSRegularExpression(pattern:"([a-z][a-z0-9_]*)=([^ ]+)")
+    private static let visibleFields:Set<String> = [
+        "playout_ms","target_buffer_ms","l2_rtt_ms","objects","underruns",
+        "l2_sequence_gaps","l2_queue_drops","playout_skipped_ms"
+    ]
     @Published var reconnect=false
     @Published var catchupPlayout=true
     @Published var deviceFrames:Int = OutputBuffer.restored(UserDefaults.standard.integer(forKey:"OST.L2.deviceFrames")) {
@@ -68,42 +70,38 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
     @Published var playing=false
     @Published var output=OutputInfo.read()
     @Published var values=[String:String]()
-    @Published var logs=[LogLine]()
     @Published var lastError=""
     @Published var showValidationError=false
-    @Published var started:Date?
-    @Published var updated:Date?
     private var process:Process?
     private var pending=Data()
     private var retry:DispatchWorkItem?
     private var generation=0
     private var stagedValues=[String:String]()
-    private var bufferedLogs=[LogLine]()
-    private var refreshTimer:Timer?
-    init() {
-        discover()
-        refreshTimer=Timer.scheduledTimer(withTimeInterval:2,repeats:true) { [weak self] _ in
-            Task { @MainActor in self?.refreshUI() }
+    private var nextRefresh=0.0
+    init() { discover() }
+
+    // The renderer sends one Latency line at the end of each statistics interval.
+    // Only publish visible changes. Disconnect and error handling remain immediate.
+    private func stageMetrics(_ line:String) {
+        for field in line.split(separator:" ") {
+            guard let split=field.firstIndex(of:"=") else {continue}
+            let key=String(field[..<split])
+            guard Self.visibleFields.contains(key) else {continue}
+            stagedValues[key]=String(field[field.index(after:split)...])
         }
-    }
-    private func refreshUI() {
-        if values != stagedValues { values=stagedValues; updated=Date() }
-        if !bufferedLogs.isEmpty {
-            logs=Array((logs+bufferedLogs).suffix(120))
-            bufferedLogs.removeAll(keepingCapacity:true)
-        }
+        let now=ProcessInfo.processInfo.systemUptime
+        guard line.contains("Latency stream="),now>=nextRefresh else {return}
+        nextRefresh=now+5
+        if values != stagedValues { values=stagedValues }
     }
     private let logStore=ReceiverLogStore.shared
     func displayedMAC(_ device:L2Interface)->String {
         if device.name==selectedInterface && !localMAC.isEmpty {return localMAC}
         return device.mac=="02:00:00:00:00:00" ? "连接后读取 MAC" : device.mac
     }
-    var target:String { "⚡ 雷电 L2 · \(selectedInterface)" }
     var statusColor:Color { playing ? .green : running ? .cyan : lastError.isEmpty ? .gray : .orange }
     func metric(_ key:String,_ fallback:String="—") -> String { values[key] ?? fallback }
     func append(_ line:String) {
-        bufferedLogs.append(LogLine(text:line,error:line.contains("STOP:") || line.contains("ERROR")))
-        if bufferedLogs.count>120 { bufferedLogs.removeFirst(bufferedLogs.count-120) }
         logStore.append(line)
     }
     func validationFailure(_ message:String) {
@@ -116,7 +114,7 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
         guard l2Devices.contains(where:{$0.name==selectedInterface}) else {validationFailure("请连接雷电线并选择已启用的雷电接口");return}
         UserDefaults.standard.set(selectedInterface,forKey:"OST.L2.interface")
         UserDefaults.standard.set(bufferMS,forKey:"OST.L2.bufferMS")
-        generation+=1;running=true;playing=false;lastError="";values=[:];stagedValues=[:];peerMAC="";localMAC="";started=Date();updated=nil
+        generation+=1;running=true;playing=false;lastError="";values=[:];stagedValues=[:];peerMAC="";localMAC=""
         launch(generation)
     }
     private func launch(_ token:Int) {
@@ -126,7 +124,7 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
         guard let helper=Bundle.main.url(forAuxiliaryExecutable:"ost-receiver"),
               let capture=Bundle.main.url(forAuxiliaryExecutable:"ost-l2-capture") else {validationFailure("接收引擎缺失，请重新构建");running=false;return}
         let task=Process(),pipe=Pipe(),input=Pipe()
-        actualFrames=nil; callbackSummary=""; callbackWarning=false
+        nextRefresh=0; actualFrames=nil; callbackSummary=""; callbackWarning=false
         task.executableURL=helper;task.arguments=["--l2-stdin","--buffer-ms",String(bufferMS),"--device-frames",String(deviceFrames)]+(catchupPlayout ? [] : ["--strict-playout"])
         task.standardOutput=pipe;task.standardError=pipe;task.standardInput=input
         pending=Data();process=task
@@ -214,8 +212,11 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
                     fields.first(where:{$0.hasPrefix(key)}).flatMap {Int($0.dropFirst(key.count))} ?? 0
                 }
                 let latest=number("frames="), count=number("count="), misses=number("mismatches=")
-                callbackWarning=count==0 || misses>0 || latest != deviceFrames
-                callbackSummary=count==0 ? "未检测到输出回调" : "实测 \(latest) 帧 · \(count) 次回调 · \(misses) 次不符"
+                let warning=count==0 || misses>0 || latest != deviceFrames
+                let summary=count==0 ? "未检测到输出回调" : "实测回调 \(latest) 帧" + (misses>0 ? " · \(misses) 次不符" : "")
+                if callbackWarning != warning { callbackWarning=warning }
+                if callbackSummary != summary { callbackSummary=summary }
+                continue
             }
             if line.contains("HAL latency ") {
                 callbackSummary=""
@@ -223,11 +224,8 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
             }
             if line.contains("Output reconfigured") { output=OutputInfo.read() }
             if line.contains("Stream ") && line.contains("started;") { state="正在接收"; playing=true; lastError=""; detail="Spatial Mixer → Core Audio → 系统默认输出" }
-            if line.contains("Diagnostics ") || line.contains("Latency ") {
-                let regex=Self.fieldPattern
-                for match in regex.matches(in:line,range:NSRange(line.startIndex...,in:line)) {
-                    if let k=Range(match.range(at:1),in:line),let v=Range(match.range(at:2),in:line) { stagedValues[String(line[k])]=String(line[v]) }
-                }
+            if line.contains("Diagnostics session=") || line.contains("L2 Diagnostics l2_") || line.contains("Latency stream=") {
+                stageMetrics(line)
             }
             if line.contains("STOP:") { lastError=line.components(separatedBy:"STOP: ").last ?? line; detail=lastError; playing=false }
         }
@@ -308,22 +306,11 @@ struct ReceiverView:View {
                     }
                 }
                 Toggle("自适应缓冲与积压追赶",isOn:$model.catchupPlayout).font(.system(size:12)).toggleStyle(.switch).controlSize(.small).disabled(model.running)
-                Text("缺片补静音，不重复旧音频；完整收到的 PCM 校验 SHA256").font(.system(size:10)).foregroundStyle(.secondary)
                 Toggle("异常断线后自动重连",isOn:$model.reconnect).font(.system(size:12)).toggleStyle(.switch).controlSize(.small)
                 Button { model.running ? model.stop() : model.start() } label: {
                     Label(model.running ? "断开连接" : "连接发送端",systemImage:model.running ? "stop.fill" : "play.fill").font(.system(size:13,weight:.semibold)).foregroundStyle(model.running ? Color.white : Color.black).frame(maxWidth:.infinity).padding(.vertical,12).background(model.running ? Color.white.opacity(0.13) : accent,in:RoundedRectangle(cornerRadius:10))
                 }.buttonStyle(.plain)
-                Divider()
-                VStack(alignment:.leading,spacing:9) {
-                    Text("播放路由").font(.system(size:11)).foregroundStyle(.secondary)
-                    Text("⚡ 雷电 L2 · Windows 对象 PCM").font(.system(size:12))
-                    Image(systemName:"arrow.down").foregroundStyle(accent)
-                    Text("Apple Spatial Mixer").font(.system(size:12))
-                    Image(systemName:"arrow.down").foregroundStyle(accent)
-                    Text("Core Audio · 默认设备").font(.system(size:12))
-                }
                 Spacer()
-                Text("OST-L2/1 · Raw Float32\n每次连接读取系统默认播放配置").font(.system(size:10)).foregroundStyle(.secondary).lineSpacing(5)
             }.frame(width:252,alignment:.leading).padding(24)
                 .fixedSize(horizontal:false,vertical:true)
             }.scrollIndicators(.hidden).frame(width:300).background(Color.white.opacity(0.025))
@@ -331,7 +318,7 @@ struct ReceiverView:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack {
-                        VStack(alignment:.leading,spacing:6) { Text("空间音频接收").font(.system(size:28,weight:.semibold)); Text("连接、声道与实时播放诊断").font(.system(size:12)).foregroundStyle(.secondary) }
+                        VStack(alignment:.leading,spacing:6) { Text("空间音频接收").font(.system(size:28,weight:.semibold)); Text("播放设备与连接状态").font(.system(size:12)).foregroundStyle(.secondary) }
                         Spacer()
                         HStack(spacing:7) { Circle().fill(model.statusColor).frame(width:7,height:7); Text(model.state).font(.system(size:12,weight:.medium)) }.padding(.horizontal,13).padding(.vertical,9).background(model.statusColor.opacity(0.12),in:Capsule())
                     }
@@ -339,11 +326,9 @@ struct ReceiverView:View {
                     if !model.lastError.isEmpty {
                         Label(model.lastError,systemImage:"exclamationmark.triangle.fill").font(.system(size:12)).foregroundStyle(Color.orange).frame(maxWidth:.infinity,alignment:.leading).padding(12).background(Color.orange.opacity(0.1),in:RoundedRectangle(cornerRadius:10)).textSelection(.enabled)
                     }
-                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.leading),count:geometry.size.width>=760 ? 4 : 2),alignment:.leading,spacing:12) {
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.leading),count:2),alignment:.leading,spacing:12) {
                         MetricCard(title:"待播放缓冲",value:number("playout_ms"),unit:"ms",caption:"Mac 本地缓冲 · 目标 \(model.metric("target_buffer_ms",String(model.bufferMS))) ms")
-                        MetricCard(title:"发送端队列",value:number("sender_queue_age_ms"),unit:"ms",caption:model.metric("sender_queue_age_ms")=="—" || model.metric("sender_queue_age_ms")=="unknown" ? "发送端尚未提供此指标" : "由 Windows 捕获端报告")
                         MetricCard(title:"雷电往返 RTT",value:number("l2_rtt_ms"),unit:"ms",caption:"本机 PING/PONG 回显测量")
-                        MetricCard(title:"处理峰值",value:number("process_max_ms"),unit:"ms",caption:"最近区间的单块最大耗时")
                     }
                     VStack(alignment:.leading,spacing:15) {
                         HStack {
@@ -356,62 +341,21 @@ struct ReceiverView:View {
                                 Text(label).font(.system(size:12,weight:.medium,design:.monospaced)).frame(maxWidth:.infinity).padding(.vertical,12).background(accent.opacity(0.08),in:RoundedRectangle(cornerRadius:7)).foregroundStyle(accent)
                             }
                         }
-                        Text("LFE 对象块 \(model.metric("lfe_blocks")) · 输入峰值 \(model.metric("lfe_input")) · 增益后 \(model.metric("lfe_gain_peak")) · 输出峰值 \(model.metric("lfe_output"))")
-                            .font(.system(size:11,design:.monospaced)).foregroundStyle(.secondary)
-                            .help("按统计区间计数，输出受播放缓冲延迟影响。无独立低频声道时显示 n/a。")
-                        DisclosureGroup("对象输入峰值") {
-                            Text("流 ID · 对象 ID · 类型 · 增益前峰值").foregroundStyle(.secondary)
-                            let rows=model.metric("input_peaks","").split(separator:",")
-                            ForEach(rows,id:\.self) { row in
-                                Text(row.split(separator:":").joined(separator:"  ·  "))
-                            }
-                            if model.metric("input_truncated")=="true" { Text("仅显示前 128 项") }
-                        }.font(.system(size:11,design:.monospaced))
-                        DisclosureGroup("各声道输出峰值") {
-                            let peaks=model.metric("channel_peaks").split(separator:",")
-                            ForEach(Array(model.output.labels.enumerated()),id:\.offset) { i,label in
-                                Text("\(label)  \(i < peaks.count ? String(peaks[i]) : "—")")
-                            }
-                        }.font(.system(size:11,design:.monospaced))
                     }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
-                    VStack(alignment:.leading,spacing:12) {
-                        HStack { Text("接收状态").font(.system(size:12,weight:.medium)); Spacer(); Text(model.playing ? "实时接收 · 每 2 秒更新" : "等待音频数据").font(.system(size:10)).foregroundStyle(.secondary) }
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)],alignment:.leading,spacing:8) {
-                            Text("对象 \(model.metric("objects"))")
-                            Text("周期 \(model.metric("quantum_hz")) Hz")
-                            Text("欠载 \(model.metric("underruns","0")) / 低余量 \(model.metric("low_buffer_events","0")) / 超载 \(model.metric("overruns","0"))")
-                            Text("解码 \(model.metric("decode_ms")) ms")
-                        }.font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)],alignment:.leading,spacing:8) {
-                            Text("中继队列 \(model.metric("l2_queue_depth")) / 64")
-                            Text("解码峰值 \(model.metric("decode_max_ms")) ms")
-                            Text("网络排队 \(model.metric("socket_queue_max_ms")) ms")
-                            Text("播放跳过 \(model.metric("playout_skipped_ms","0")) ms").help("含过期音频和积压追赶，多流过期时长按流累加")
-                        }.font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:160),alignment:.leading)],alignment:.leading,spacing:8) {
-                            Text("L2 RTT \(model.metric("l2_rtt_ms")) ms")
-                            Text("序号缺口 \(model.metric("l2_sequence_gaps","0"))")
-                            Text("缺片超时 \(model.metric("l2_reassembly_expired","0"))")
-                            Text("队列丢弃 \(model.metric("l2_queue_drops","0"))")
-                        }.font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
-                        Text("驱动丢包 \(model.metric("l2_driver_drops","0")) · 无音频 ACK / 重传")
-                            .font(.system(size:10,design:.monospaced)).foregroundStyle(.secondary)
-                        Text("缓冲值不等于端到端听感延迟").font(.system(size:10)).foregroundStyle(.secondary)
-                    }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
-                    VStack(alignment:.leading,spacing:10) {
-                        HStack { Text("会话日志").font(.system(size:12,weight:.semibold)); Text("保留 7 天 · 总量 10 MB").font(.system(size:10)).foregroundStyle(.secondary); Spacer(); Button("打开日志",action:model.showLogs).font(.system(size:11)).buttonStyle(.plain).foregroundStyle(accent) }
-                        DisclosureGroup("最近日志（\(min(model.logs.count,12)) 条）") {
-                            VStack(alignment:.leading,spacing:8) {
-                                if model.logs.isEmpty {Text("暂无日志。连接后将在此显示会话信息。").foregroundStyle(.secondary)}
-                                ForEach(Array(model.logs.suffix(12).reversed())) { line in
-                                    Text(line.text).font(.system(size:10,design:.monospaced))
-                                        .foregroundStyle(line.error ? Color.orange : Color.secondary)
-                                        .frame(maxWidth:.infinity,alignment:.leading)
-                                        .fixedSize(horizontal:false,vertical:true).lineLimit(4).textSelection(.enabled)
-                                }
-                            }.padding(.top,8)
-                        }.font(.system(size:11)).tint(accent)
-
+                    VStack(alignment:.leading,spacing:14) {
+                        HStack {
+                            Text("接收状态").font(.system(size:13,weight:.semibold))
+                            Spacer()
+                            Text(model.playing ? "每 5 秒更新" : "等待音频数据").font(.caption).foregroundStyle(.secondary)
+                        }
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.leading),count:3),alignment:.leading,spacing:12) {
+                            Text("对象  \(model.metric("objects"))")
+                            Text("欠载  \(model.metric("underruns"))")
+                            Text("播放跳过  \(model.metric("playout_skipped_ms")) ms")
+                            Text("序号缺口  \(model.metric("l2_sequence_gaps"))")
+                            Text("队列丢弃  \(model.metric("l2_queue_drops"))")
+                            Button("打开诊断日志",action:model.showLogs).buttonStyle(.plain).foregroundStyle(accent)
+                        }.font(.system(size:12)).monospacedDigit()
                     }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
                 }.frame(width:max(0,geometry.size.width-40),alignment:.leading).padding(20)
             }.scrollIndicators(.hidden)
