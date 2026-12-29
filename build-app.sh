@@ -19,7 +19,7 @@ cat > "$receiver_app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>OmniStage spatial receiver</string>
 <key>CFBundleDisplayName</key><string>OmniStage spatial receiver</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.1</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSBonjourServices</key><array><string>_omnistage._tcp</string></array>
 <key>NSHighResolutionCapable</key><true/>

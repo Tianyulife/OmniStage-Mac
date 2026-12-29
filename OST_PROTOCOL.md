@@ -4,9 +4,11 @@
 
 ## 架构与平台
 
-[Windows v1.2.0](https://github.com/Tianyulife/OmniStage-Windows) 使用原生 C++ 采集和 Npcap 批量发送。同一音频周期的分片可批量提交给驱动，每帧仍使用下述 OST-L2/1 格式。
+[Windows v1.3.0](https://github.com/Tianyulife/OmniStage-Windows) 使用原生 C++ 采集和 Npcap 批量发送。同一音频周期的分片可批量提交给驱动，每帧仍使用下述 OST-L2/1 格式。
 
-Mac v0.3.1 使用系统 libpcap / BPF 收发。独立捕获进程完成分片重组，用户进程通过 AUSpatialMixer 和 Core Audio HALOutput 渲染。两端运行均无需 Python。
+当 HELLO 声明 `independent_pcm_stream=1` 时，流 1 为普通 PCM，其他流为空间对象流。接收端按共享 QPC 时间轴对齐各流。对象流可省略空闲时段，恢复时单独重新对齐，不重置 PCM 流。
+
+Mac v0.4.0 使用系统 libpcap / BPF 收发。独立捕获进程完成分片重组，用户进程通过 AUSpatialMixer 和 Core Audio HALOutput 渲染。两端运行均无需 Python。
 
 参考 anemll-thunderbolt-BFP 的原始帧/libpcap测试架构；该项目原来仍构造IP/UDP，本实现按要求删除这两层，并非与其原始UDP封装兼容。参考：[项目](https://github.com/Anemll/anemll-thunderbolt-BFP)、[Npcap API](https://npcap.com/guide/npcap-api.html)、[immediate mode](https://npcap.com/guide/wpcap/pcap_set_immediate_mode.html)。
 

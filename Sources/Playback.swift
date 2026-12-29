@@ -5,6 +5,8 @@ import Darwin
 import CryptoKit
 
 final class Stream {
+    // The source time and output position of the same submitted sample.
+    var anchor:(seconds:Double,frame:Int64)?
     var previousSourceTime:Double?
     var previousTimedArrival:Double?
     var lastArrival = 0.0
@@ -13,6 +15,7 @@ final class Stream {
     var started=false, nextOutput: Int64=0
     var resumeLocally=false
     func resetClock() {
+        anchor=nil
         started=false
         resumeLocally=false
         lowBufferActive=false
@@ -92,6 +95,10 @@ final class Receiver {
     var digest = SHA256()
     var bytes: Int64 = 0, quanta: Int64 = 0
     var frequency: UInt64 = 0, epochQPC: UInt64?, epochFrame: Int64 = 0
+    // Match the time carried by the first PCM sample, not its later packet arrival.
+    private var pcmReadAge=0.010
+    private var syncSamples=0
+    private var maxSyncFrames:Int64=0
     private var meters=InputMeters()
     private var margin=BufferMargin()
     private let baseBuffer:Double = {
@@ -144,7 +151,9 @@ final class Receiver {
     func run(host: String,port: UInt16,key:String? = nil) throws {
         defer { clear() }
         // Prepare mixer before connecting: sender starts capture immediately on accept.
-        var spare: Stream? = try Stream()
+        // Create both spatial mixers before the first packet deadline.
+        var spares=[try Stream()]
+        if CommandLine.arguments.contains("--l2-stdin") { spares.append(try Stream()) }
         output = try CoreOutput()
         log("Playback target_ms=\(Int((targetBuffer*1000).rounded())) limit_ms=\(Int(playoutLimit*1000)); local buffer only, not end-to-end delay")
         log("AUSpatialMixer ready: 48kHz, default speaker layout \(outputChannels) channels, distance attenuation/reverb off; LFE discrete")
@@ -156,6 +165,8 @@ final class Receiver {
         }
         try require(try integer(hello,"sample_rate") == 48000,"Only 48000 Hz supported")
         try require(try integer(hello,"object_channels") == 1,"Only mono objects supported")
+        let independent = wire.isL2 && (hello["independent_pcm_stream"] as? Int)==1
+        if independent { log("Independent PCM lane 1; shared QPC timeline") }
         frequency = try decimal(hello,"qpc_frequency"); try require(frequency > 0,"Zero QPC frequency")
         // Sender format spellings are checked from the real HELLO before accepting PCM.
         guard let format = hello["pcm_format"] as? String else { throw Failure("Missing PCM format") }
@@ -181,7 +192,7 @@ final class Receiver {
                 let id = try identity(j,"stream_id"); try require(!ended.contains(id),"Quantum after stream end")
                 if let next=monitor.take(),
                    next.device != configuration.device || next.deviceRate != outputSampleRate || next.layout != configuration.layout {
-                    spare=nil
+                    spares.removeAll()
                     try refreshOutput(next)
                 }
                 if streams[id] == nil {
@@ -196,28 +207,42 @@ final class Receiver {
                         }
                     }
                     try require(streams.count < 8,"Stream capacity exceeded")
-                    streams[id] = try spare ?? Stream()
-                    spare=nil
+                    streams[id] = try spares.popLast() ?? Stream()
                 }
                 let s = streams[id]!
                 let isolate=wire.isL2 && streams.count>1
                 s.lastArrival=record.arrived
                 let start = try integer(j,"start_frame"), frames = Int(try integer(j,"frames")), quantum = try integer(j,"quantum")
                 try require(frames > 0 && frames <= 2048 && start >= 0 && start <= Int64.max-Int64(frames) && quantum >= 0 && quantum < Int64.max,"Invalid frame range")
+                let sourceGap = start > s.next
                 if wire.isL2 {
                     // Full QUANTUM snapshots restore properties even when lifecycle events were lost.
                     if start<s.next || quantum<s.quantum {log("L2 late quantum discarded stream=\(id) start_frame=\(start)");continue}
                     if start>s.next {
                         let gap=start-s.next
                         log("L2 missing_frames=\(gap) stream=\(id); silence, no PCM replay")
-                        if s.started && canConcealSourceGap(gap) {s.nextOutput += Int64(Double(gap)*outputSampleRate/48000/s.rate)}
+                        if independent && id != "1" {
+                            // Empty object periods are deliberately omitted. Rejoin the
+                            // current timeline without advancing or clearing the PCM lane.
+                            s.resetClock()
+                        } else if s.started && canConcealSourceGap(gap) {s.nextOutput += Int64(Double(gap)*outputSampleRate/48000/s.rate)}
                         else if s.started {recover(s,local:isolate,lead:targetBuffer,reason:"L2 source gap exceeds bounded concealment")}
                     }
                     s.next=start;s.quantum=quantum
                 } else {try require(start == s.next && quantum == s.quantum,"Stream frame/quantum discontinuity")}
                 try require(try integer(j,"sample_rate") == 48000,"Rate changed")
                 let qpc = try decimal(j,"qpc")
-                if j["capture_qpc"] != nil { _ = try decimal(j,"capture_qpc") }
+                var captureAge:Double?
+                if j["capture_qpc"] != nil {
+                    let captured=try decimal(j,"capture_qpc")
+                    if independent && captured>=qpc {
+                        let age=Double(captured-qpc)/Double(frequency)
+                        if age<=0.030 {
+                            captureAge=age
+                            if id=="1" { pcmReadAge=age }
+                        }
+                    }
+                }
                 let senderQueueMS: Float?
                 if j["sender_queue_age_ms"] != nil {
                     let age=try number(j,"sender_queue_age_ms"); try require(age >= 0,"Negative sender queue age"); senderQueueMS=age
@@ -265,10 +290,53 @@ final class Receiver {
                     var anchorLead=targetBuffer
                     let recovery=wire.isL2 && streams.count==1
                         ? recoveryLead(target:targetBuffer,queued:max(receiveQueueMS/1000,ingressAge)) : targetBuffer
-                    if s.resumeLocally {
+                    // Use a recent peer, never a session-start clock that has drifted.
+                    // Prefer PCM as the master; fall back to a live object lane on resume.
+                    var peerFrame:Int64?
+                    var peerRate=1.0
+                    var followsPCM=false
+                    var peerDrained=false
+                    if independent {
+                        for (key,peer) in streams where key != id && peer.started {
+                            // A drained lane still maps recent source times to device
+                            // frames. Bound both clocks and validate the projected frame.
+                            guard let ref=peer.anchor, abs(sourceSeconds-ref.seconds)<=0.25,
+                                  abs(record.arrived-peer.lastArrival)<=0.25 else {continue}
+                            let offset=(sourceSeconds-ref.seconds)*outputSampleRate/peer.rate
+                            let frame=ref.frame+Int64(offset.rounded())
+                            let lead=Double(frame-cursor)/outputSampleRate
+                            guard lead>=0.002 && lead<min(playoutLimit,targetBuffer+0.030) else {continue}
+                            if key=="1" || peerFrame==nil {
+                                peerFrame=frame
+                                peerRate=peer.rate
+                                followsPCM=key=="1"
+                                peerDrained=peer.nextOutput<=cursor
+                            }
+                        }
+                    }
+                    if s.resumeLocally && !independent {
                         recover(s,local:true,lead:recovery,reason:"resume after stale PCM")
                     }
-                    if s.started {
+                    if independent && (!s.started || s.nextOutput<=cursor) {
+                        let resume=s.started
+                        if resume {
+                            anchorLead=missedDeadline(l2:true,fallback:recovery)
+                            s.resetClock()
+                        }
+                        // When objects arrive first, leave space for the older PCM
+                        // sample timestamp. Never delay the PCM producer to wait for it.
+                        var startAt=peerFrame ?? (cursor+Int64(anchorLead*outputSampleRate))
+                        if (peerFrame==nil || peerDrained) && id != "1", let age=captureAge {
+                            // Rebase both lanes after idle. A first-sample PCM stamp can
+                            // precede this object by an entire WASAPI packet.
+                            let headroom=min(0.015,max(0,pcmReadAge-age))
+                            startAt=max(startAt,cursor+Int64((anchorLead+headroom)*outputSampleRate))
+                        }
+                        s.nextOutput=max(s.nextOutput,startAt)
+                        s.started=true
+                        s.rate=peerRate
+                        log("Dual start stream=\(id) peer=\(peerFrame != nil) gap=\(sourceGap) frame=\(s.nextOutput) qpc=\(qpc)")
+                    } else if s.started {
                         let lead=Double(s.nextOutput-cursor)/outputSampleRate
                         if lead>0 && lead<min(0.015,targetBuffer*0.75) {
                             if !s.lowBufferActive { lowBufferEvents += 1; log("Low buffer warning lead_ms=\(String(format:"%.2f",lead*1000)); no underrun and no reset") }
@@ -286,10 +354,11 @@ final class Receiver {
                         }
                         else {
                             // Filter packet jitter before changing source/device clock ratio.
-                            let error=lead-targetBuffer
+                            // Correct slowly without skipping or repeating PCM samples.
+                            let error=followsPCM ? Double(s.nextOutput-(peerFrame ?? s.nextOutput))/outputSampleRate : lead-targetBuffer
                             // Correct persistent excursions faster than ordinary clock drift.
                             let excess=error-max(-0.006,min(0.006,error))
-                            let target=max(0.997,min(1.003,1+error*0.03+excess*0.16))
+                            let target=max(0.997,min(1.003,(followsPCM ? peerRate : 1)+error*0.03+excess*0.16))
                             let alpha=1-exp(-Double(frames)/48000/0.45)
                             s.rate += (target-s.rate)*alpha
                         }
@@ -300,6 +369,10 @@ final class Receiver {
                         s.nextOutput=epochFrame+Int64(delta*outputSampleRate)
                         s.started=true
                         log("Stream \(id) started; objects=\(objects.count)")
+                    }
+                    if independent, let ref=peerFrame {
+                        syncSamples+=1
+                        maxSyncFrames=max(maxSyncFrames,abs(s.nextOutput-ref))
                     }
                     let produced=s.resample(buffer)
                     if s.phase < 0 && s.nextOutput == epochFrame {
@@ -319,6 +392,7 @@ final class Receiver {
                             try output.writeInterleaved(s.samples,count:produced,at:s.nextOutput)
                         } else { throw error }
                     }
+                    if independent {s.anchor=(sourceSeconds,s.nextOutput)}
                     s.nextOutput += Int64(produced)
                     if processingStart-statsStart >= 1 {
                         let now=ProcessInfo.processInfo.systemUptime, elapsed=max(0.001,now-statsStart)
@@ -327,6 +401,10 @@ final class Receiver {
                         log("Diagnostics session=\(hello["session_id"] ?? "unknown") seq=\(record.sequence) stream=\(id) start_frame=\(start) sender_queue_age_ms=\(senderAgeText) receive_queue_ms=\(String(format:"%.1f",receiveQueueMS)) network_bytes_per_sec=\(Int(Double(statsBytes)/elapsed)) quantum_hz=\(String(format:"%.1f",Double(statsQuanta)/elapsed)) objects=\(objects.count) underruns=\(underruns) low_buffer_events=\(lowBufferEvents) overruns=\(overruns) \(skipMetrics)")
                         statsStart=now; statsBytes=0; statsQuanta=0
                         let leadMS=Double(s.nextOutput-output.position())/outputSampleRate*1000
+                        if independent {
+                            log("Dual sync samples=\(syncSamples) max_skew_frames=\(maxSyncFrames) pcm_read_ms=\(String(format:"%.2f",pcmReadAge*1000))")
+                            syncSamples=0;maxSyncFrames=0
+                        }
                         let peaks=output.takePeaks()
                         let channels=peaks.map{String(format:"%.6f",$0)}.joined(separator:",")
                         log("Diagnostics \(meters.report(output:peaks,labels:configuration.labels))")
