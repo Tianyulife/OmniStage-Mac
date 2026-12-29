@@ -4,22 +4,17 @@
 
 ## 架构与平台
 
-Windows：Npcap 驱动的 Packet API 直接注入/读取以太帧；MinToCopy=0、接收事件触发、过滤 EtherType 0x88B5，使用 QueryPerformanceCounter 支撑的 perf_counter_ns 计时。本机有 Packet.dll/驱动而无wpcap.dll，所以使用Npcap原生Packet API。EXE不捆绑Npcap驱动。
+[Windows v1.2.0](https://github.com/Tianyulife/OmniStage-Windows) 使用原生 C++ 采集和 Npcap 批量发送。同一音频周期的分片可批量提交给驱动，每帧仍使用下述 OST-L2/1 格式。
 
-macOS：继续使用 libpcap / BPF 收发，pcap_create + immediate mode + pcap_sendpacket / pcap_next_ex。不移植Windows音频捕获部分。当前目录没有Mac渲染工程，提供便携校验端和整合边界，不能宣称已修改Mac实际渲染器。
+Mac v0.2.0 使用系统 libpcap / BPF 收发。独立捕获进程完成分片重组，用户进程通过 AUSpatialMixer 和 Core Audio HALOutput 渲染。两端运行均无需 Python。
 
 参考 anemll-thunderbolt-BFP 的原始帧/libpcap测试架构；该项目原来仍构造IP/UDP，本实现按要求删除这两层，并非与其原始UDP封装兼容。参考：[项目](https://github.com/Anemll/anemll-thunderbolt-BFP)、[Npcap API](https://npcap.com/guide/npcap-api.html)、[immediate mode](https://npcap.com/guide/wpcap/pcap_set_immediate_mode.html)。
 
 ## 雷电限制与启动
 
-Windows通过Get-NetAdapter检查已Up且描述包含Thunderbolt/雷电的网卡；只按GUID打开对应Npcap设备并使用真实MAC。WLAN、普通以太网、所有网卡监听、IP地址入口都不提供，也不自动回退。若网卡被拔掉，停止并重启选择。不会禁用系统IPv4/IPv6；系统可继续用IP，但本协议帧不含IP。
+Windows 安装 Npcap 后启动 `OST-Gum-Batch.exe`，选择已连接的雷电接口并监听。Mac 在原生应用中选择对应雷电端口或仅包含雷电端口的网桥，点击连接并授权 BPF 捕获。Windows 核对接收端 MAC 后点击“确认连接并发送”。详见[安装与连接](README.md#安装与连接)。
 
-Mac通过networksetup硬件端口识别Thunderbolt enX；仅允许这些端口，以及所有成员都是Thunderbolt端口的bridge。普通Ethernet/Wi-Fi拒绝。多端口bridge无法证明是单一专线；建议选实际雷电链路对应接口。此限制是本地网卡选择，不是远端密码认证，MAC/发现信息不提供身份认证。
-
-1. 关闭旧发送端，运行 `dist/ost/SpatialObjectSender-L2.exe`，接受管理员授权。
-2. 选择【雷电 L2】网卡。请核对当前网卡的 MAC 地址。
-3. Mac解压接入包，执行 `sudo python3 l2_receiver.py --list`，再执行 `sudo python3 l2_receiver.py --interface <雷电接口>`。
-4. Windows显示接收端MAC后，核对并点击“确认连接并发送”。此前不附加audiodg。无配对密钥、无IP/端口配置。
+仅在可信链路使用。MAC 和会话 ID 用于过滤，不能验证身份。多端口网桥可能连接其他设备。
 
 ## Ethernet 与分片头
 
@@ -150,23 +145,6 @@ HEARTBEAT 含quanta、pcm_bytes。ERROR 含error字符串；错误或断线后�
 
 `timestamp_ns`是发送端单调时钟。Windows QPC和Mac单调时钟原点不同，**不可直接相减当单向网络延迟**。PING回显计算RTT（含两端用户态调度）；render_to_inject_ms是渲染进入到本机驱动注入完成，不能代表实际播放延迟。
 
-Windows单机预检：
-```powershell
-python -B l2_probe.py --report ost-l2-preflight.json
-```
-检查真实雷电接口、Npcap过滤/注入、QPC、自己发出的帧能否被本机捕获。remote_delivery_verified=false，不能作为Mac收到的证明。
+Windows 在解压目录运行 `.\OST-Gum-Batch.exe --selftest` 检查本机采集和合成数据。Mac 在仓库根目录运行 `./build.sh` 和 `python3 Tests/l2_integration.py` 检查接收管线。两项测试均无法证明音频已通过雷电送达。
 
-双端合成音频测试（Windows先关闭GUI，避免多个原始监听器）：
-```powershell
-python -B l2_probe.py --server --duration 60 --objects 32 --report ost-l2-sender-test.json
-```
-Mac：
-```sh
-sudo python3 l2_receiver.py --list
-sudo python3 l2_receiver.py --interface <雷电接口> --report ost-l2-mac-test.json
-```
-合成测试不需要audiodg管理员权限；真实游戏EXE仍需要管理员附加音频引擎。校验器不播放声音。测试须比较END hash_match、序号缺口/超时和RTT统计；不能把本机注入成功当作端到端验收。
-
-`python -B -m unittest test_l2 test_sender test_ost test_tcp_sender` 当前34项通过（7项新增L2，27项历史回归）；包含禁止创建IP socket的完整发现/记录流与捕获后端模拟、精确位模式、CRC、缺片不阻塞、乱序、内存边界、普通网卡拒绝。历史TCP实现仅供回归，新GUI/CLI没有TCP入口或自动回退。
-
-构建：`python build_exe.py --l2` → `dist/ost/SpatialObjectSender-L2.exe`。
+双端测试时先播放普通 PCM，再验证游戏对象。记录同一会话的 RTT、序号缺口、缺片超时、队列丢弃和播放欠载。正常停止后检查 END 的 `hash_match`。校验通过表示收到的累计 PCM 与发送端声明一致，播放端仍可能跳过过期音频。

@@ -108,6 +108,8 @@ final class L2RelayQueue {
         }
         let queue=L2RelayQueue()
         let writer=Thread {
+            let policy = AudioScheduling.relay.enable()
+            queue.push(L2RelayItem(type:1,data:Data(policy.utf8),audio:false))
             while let item=queue.next() {
                 var h=Data();h.l2Append(UInt64(item.type),4);h.l2Append(UInt64(item.data.count),4)
                 // Keep header and body separate, including on short pipe writes.
@@ -131,13 +133,17 @@ final class L2RelayQueue {
                 }
             }
         }
+        writer.name="OST L2 relay"
+        writer.qualityOfService = .userInteractive
         writer.start()
+        let qosResult=pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0)
         func status(_ text:String,_ type:UInt32=1) {queue.push(L2RelayItem(type:type,data:Data(text.utf8),audio:false))}
+        if qosResult != 0 { status("L2 capture QoS request failed: \(qosResult)") }
         do {
             let args=CommandLine.arguments
             guard args.count==5,args[1]=="--interface",args[3]=="--parent",let parent=Int32(args[4]),parent>1 else {throw L2Failure("Usage: ost-l2-capture --interface enX --parent PID")}
             // Exit even if a blocked relay writer's GUI has disappeared.
-            let watchdog=Thread {while true {Thread.sleep(forTimeInterval:0.25);if kill(parent,0) != 0 {exit(0)}}};watchdog.start()
+            let watchdog=Thread {while true {Thread.sleep(forTimeInterval:0.25);if kill(parent,0) != 0 {exit(0)}}};watchdog.qualityOfService = .utility;watchdog.start()
             let pcap=try L2Pcap(args[2]),local=pcap.local
             status("L2 BPF interface=\(args[2]) local_mac=\(l2MACText(local)); EtherType=0x88B5 raw PCM; 无IP、端口、密钥")
             let nonce=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
@@ -161,6 +167,7 @@ final class L2RelayQueue {
             }
             let remote=peer!,sid=session!,reassembly=L2Reassembler()
             status("L2 connected peer_mac=\(l2MACText(remote)) session=\(sid.map{String(format:"%02x",$0)}.joined()); 等待发送端确认")
+            status(AudioScheduling.capture.enable())
             var nextPing=0.0,lastPeer=ProcessInfo.processInfo.systemUptime,nextStats=lastPeer+1
             var pings=[String:Double](),window=L2RecordWindow(),invalid=0,received=0,rtt=0.0
             func drain(_ now:Double,force:Bool=false)->Bool {

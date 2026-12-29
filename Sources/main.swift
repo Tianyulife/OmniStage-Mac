@@ -404,7 +404,8 @@ final class Mixer {
 }
 
 let args=CommandLine.arguments
-DispatchQueue.global(qos:.userInitiated).async {
+// L2 reads, decodes and schedules audio on this same worker.
+func runReceiverWorker() {
 let host=args.count > 1 ? args[1] : "192.0.2.1"
 let port=args.count > 2 ? UInt16(args[2]) ?? 47186 : 47186
  do {
@@ -548,5 +549,14 @@ let port=args.count > 2 ? UInt16(args[2]) ?? 47186 : 47186
     finishProcess(0)
 } catch { log("STOP: \(error)"); finishProcess(String(describing:error).hasPrefix("connect:") ? 2 : 1) }
 
+}
+if args.contains("--l2-stdin") {
+    let worker = Thread { runReceiverWorker() }
+    worker.name = "OST L2 playback"
+    worker.stackSize = 2 * 1024 * 1024
+    worker.qualityOfService = .userInteractive
+    worker.start()
+} else {
+    DispatchQueue.global(qos:.userInitiated).async { runReceiverWorker() }
 }
 CFRunLoopRun()

@@ -32,6 +32,15 @@ import Foundation
     try l2Require(bounded.pending.count<=16 && bounded.bytes<=8*1024*1024 && bounded.evicted>0,"Reassembly memory cap")
     let small=try l2Frames(destination:destination,source:source,kind:4,session:session,sequence:99,payload:Data([1,2,3]),stamp:123)[0]
     try l2Require(try bounded.add(L2Fragment(small),now:2)==Data([1,2,3]),"Incomplete older records must not block")
+    // Retain the previous result while a same-sized record reuses the slot.
+    let reuse=L2Reassembler()
+    var retained:Data?
+    for frame in frames { retained=try reuse.add(L2Fragment(frame),now:3) }
+    let changed=Data(repeating:77,count:payload.count)
+    let nextFrames=try l2Frames(destination:destination,source:source,kind:4,session:session,sequence:43,payload:changed,stamp:124)
+    var reused:Data?
+    for frame in nextFrames.reversed() { reused=try reuse.add(L2Fragment(frame),now:3.01) }
+    try l2Require(retained==payload && reused==changed && reuse.bytes==0,"Reused buffer isolation")
     let fixture=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1]))) as! [String:Any]
     let cross=L2Reassembler();var crossResult:Data?
     for text in fixture["frames"] as! [String] {crossResult=try cross.add(L2Fragment(Data(base64Encoded:text)!),now:3) ?? crossResult}

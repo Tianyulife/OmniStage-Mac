@@ -165,6 +165,7 @@ final class Receiver {
         let inbox=RecordInbox(wire)
         defer { inbox.cancel() }
         let monitor=OutputMonitor()
+        if wire.isL2 { log(AudioScheduling.playback.enable()) }
         while true {
             let (record,pending,receiveQueueMS)=try inbox.next()
             statsBytes += 20+record.payload.count

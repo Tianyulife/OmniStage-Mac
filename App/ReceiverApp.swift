@@ -167,7 +167,8 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
             guard fd>=0 else {throw NSError(domain:"BPF relay",code:Int(errno))}
             let source=FileHandle(fileDescriptor:fd,closeOnDealloc:true),destination=input.fileHandleForWriting
             state="发现雷电发送端";detail="⚡ OST-L2/1 · 无 IP / 端口 / 密钥"
-            DispatchQueue.global(qos:.userInteractive).async {
+            let bridge = Thread {
+                ReceiverLogStore.shared.append(AudioScheduling.bridge.enable())
                 defer {try? source.close();try? destination.close()}
                 do {
                     var buffer=[UInt8](repeating:0,count:65536)
@@ -187,6 +188,9 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
                     }
                 } catch { }
             }
+            bridge.name = "OST L2 bridge"
+            bridge.qualityOfService = .userInteractive
+            bridge.start()
         } catch {
             task.terminationHandler=nil;task.terminate();process=nil;running=false;state="启动失败";lastError=error.localizedDescription;detail=lastError
             try? input.fileHandleForWriting.close()

@@ -27,7 +27,7 @@ struct L2Fragment {
         try l2Require(source[0]&1==0 && source.contains(where:{$0 != 0}),"Invalid source MAC")
         let size=min(1444,total-offset)
         try l2Require(frame.count>=70+size,"Truncated L2 payload")
-        payload=frame.subdata(in:70..<70+size)
+        payload=frame[70..<70+size]
         try l2Require(l2CRC(payload)==UInt32(frame.l2BE(54,4)),"L2 CRC mismatch")
     }
 }
@@ -40,27 +40,61 @@ func l2Frames(destination:Data,source:Data,kind:Int,session:Data,sequence:UInt64
     }
 }
 final class L2Reassembler {
-    struct Entry { let first:Double,total:Int,count:Int,stamp:UInt64; var parts:[Int:Data] }
-    var pending=[String:Entry](),bytes=0,expired=0,evicted=0,duplicates=0
+    struct Key:Hashable {
+        let source:Data, session:Data, sequence:UInt64, kind:Int
+    }
+    final class Entry {
+        var first:Double=0, stamp:UInt64=0, received=0
+        var data:Data
+        var seen:[Bool]
+        var total:Int { data.count }
+        init(_ f:L2Fragment) {
+            data=Data(count:f.total)
+            seen=Array(repeating:false,count:f.count)
+        }
+    }
+    // Capture thread only. Data copy-on-write protects any retained result.
+    private var spare:Entry?
+    var pending=[Key:Entry](),bytes=0,expired=0,evicted=0,duplicates=0
     func expire(_ now:Double) { for (key,e) in pending where now-e.first>=0.05 { bytes-=e.total;pending.removeValue(forKey:key);expired+=1 } }
     func add(_ f:L2Fragment,now:Double) throws -> Data? {
         expire(now)
-        let key=l2MACText(f.source)+f.session.base64EncodedString()+":\(f.sequence):\(f.kind)"
+        let key=Key(source:f.source,session:f.session,sequence:f.sequence,kind:f.kind)
         if pending[key]==nil {
             while pending.count>=16 || bytes+f.total>8*1024*1024 {
                 guard let oldest=pending.min(by:{$0.value.first<$1.value.first}) else { break }
                 bytes-=oldest.value.total;pending.removeValue(forKey:oldest.key);evicted+=1
             }
-            pending[key]=Entry(first:now,total:f.total,count:f.count,stamp:f.stamp,parts:[:]);bytes+=f.total
+            let entry:Entry
+            if let cached=spare, cached.total==f.total {
+                entry=cached
+                for i in entry.seen.indices { entry.seen[i]=false }
+            } else {
+                entry=Entry(f)
+            }
+            spare=nil
+            entry.first=now
+            entry.stamp=f.stamp
+            entry.received=0
+            pending[key]=entry
+            bytes+=f.total
         }
-        var e=pending[key]!
-        try l2Require(e.total==f.total && e.count==f.count && e.stamp==f.stamp,"Conflicting L2 fragments")
-        if let old=e.parts[f.index] { try l2Require(old==f.payload,"Conflicting L2 duplicate");duplicates+=1 }
-        e.parts[f.index]=f.payload;pending[key]=e
-        guard e.parts.count==e.count else { return nil }
-        var result=Data();result.reserveCapacity(e.total)
-        for i in 0..<e.count { result.append(e.parts[i]!) }
-        pending.removeValue(forKey:key);bytes-=e.total;return result
+        let e=pending[key]!
+        try l2Require(e.total==f.total && e.seen.count==f.count && e.stamp==f.stamp,"Conflicting L2 fragments")
+        let range=f.offset..<(f.offset+f.payload.count)
+        if e.seen[f.index] {
+            try l2Require(e.data[range]==f.payload,"Conflicting L2 duplicate")
+            duplicates+=1
+            return nil
+        }
+        e.data.replaceSubrange(range,with:f.payload)
+        e.seen[f.index]=true
+        e.received+=1
+        guard e.received==f.count else {return nil}
+        pending.removeValue(forKey:key)
+        bytes-=e.total
+        if e.total<=256*1024 { spare=e }
+        return e.data
     }
 }
 

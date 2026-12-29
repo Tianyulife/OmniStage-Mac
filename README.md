@@ -1,30 +1,39 @@
-# OmniStage spatial receiver — OST-L2/1
+# OmniStage Mac · v0.2.0
 
-原生 Mac App 通过雷电原始 Ethernet 帧接收 Windows 对象 PCM，经 Apple AUSpatialMixer 和 Core Audio HALOutput 输出到系统默认设备。当前界面只提供 **OST-L2/1**；没有 IP、TCP/UDP、端口、mDNS 或配对密钥入口，不会自动回退 Wi-Fi。
+原生 Mac App 通过雷电原始 Ethernet 帧接收 Windows 普通 PCM 和空间音频对象，经 Apple AUSpatialMixer 和 Core Audio HALOutput 输出到系统默认设备。当前界面只提供 **OST-L2/1**；没有 IP、TCP/UDP、端口、mDNS 或配对密钥入口，不会自动回退 Wi-Fi。
 
-## 安装
+**[下载 Mac v0.2.0 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.2.0/OmniStage-Mac-0.2.0-arm64.dmg)** · [下载 Windows v1.2.0 x64 ZIP](https://github.com/Tianyulife/OmniStage-Windows/releases/download/v1.2.0/OmniStage-Gum-x64.zip) · [Windows 使用说明](https://github.com/Tianyulife/OmniStage-Windows/blob/main/docs/使用说明.md)
 
-从 [GitHub Releases](https://github.com/Tianyulife/OmniStage-Mac/releases/latest) 下载 Apple Silicon 版 DMG，打开后将应用拖入 Applications。需要 macOS 14 或更新版本、雷电连接和单独提供的 Windows OST-L2/1 发送端。应用使用本地临时签名，未经 Apple 公证，macOS 可能阻止首次启动。
+## 安装与连接
+
+用支持雷电网络的 Thunderbolt 线缆直连两台可信设备。先调低两端音量，确认雷电接口已上线。
+
+- **Windows x64** 安装 [Npcap](https://npcap.com/)，默认播放设备使用 48 kHz Float32 共享模式。退出旧发送端，将 ZIP 完整解压到新目录，保留配套文件。
+- **Apple Silicon Mac** 需要 macOS 14 或更高版本。打开 DMG，将应用拖入“应用程序”，选好系统默认输出设备。应用使用临时签名，未经 Apple 公证，首次启动可能被系统拦截。
+
+1. Windows 启动 `OST-Gum-Batch.exe`，选择雷电网卡并开始监听。首次连接建议关闭游戏对象模式，先测试普通 PCM。
+2. Mac 选择已连接的雷电接口（例如 en2），或只有雷电成员的网桥。普通网卡会被拒绝。
+3. 选择播放缓冲（默认 40 ms，可选 20/30/40/60/100 ms），再选择 Mac 输出缓冲（默认 512 帧，可选 256 帧）。应用会记住选择，断开后可修改。48 kHz 下两档的回调周期分别约为 10.67 ms 和 5.33 ms。连接后界面显示设备实际帧数，若设备未采用所选值会以橙色提示。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
+4. 在 Windows 核对 Mac 接收端 MAC 后，点击“确认连接并发送”。Mac 日志会显示双方 MAC 和会话。
+
+5. 播放音频确认有声。如需游戏空间对象，在 Windows 停止监听、启用游戏对象模式，再重新监听并连接。播放支持空间音效的内容，确认发送端显示“空间对象 + PCM”。v1.2.0 对象采集要求 `audioeng.dll` 10.0.26100.10248 且校验值匹配。其他版本可关闭对象模式使用普通 PCM。
+
+多端口雷电网桥不一定是物理独占链路，优先选择实际接线对应的 enX。未授权时 macOS 可能隐藏 MAC，界面显示“授权后读取本机 MAC”；不使用占位 MAC 发包。
 
 ## 从源码启动
+
+在 Mac 安装 Xcode 命令行工具后，从仓库根目录执行以下命令。运行 `./build-dmg.sh` 可另行生成安装镜像。
 
 ```sh
 ./build-app.sh
 open "dist/OmniStage spatial receiver.app"
 ```
 
-1. Windows 启动新版 `OST-Gum.exe`，选择雷电网卡。
-2. Mac 选择已连接的雷电接口（例如 en2），或只有雷电成员的网桥。普通网卡会被拒绝。
-3. 选择播放缓冲（默认 40 ms，可选 20/30/40/60/100 ms），再选择 Mac 输出缓冲（默认 512 帧，可选 256 帧）。应用会记住选择，断开后可修改。48 kHz 下两档的回调周期分别约为 10.67 ms 和 5.33 ms。连接后界面显示设备实际帧数，若设备未采用所选值会以橙色提示。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
-4. 在 Windows 核对 Mac 接收端 MAC 后，点击“确认连接并发送”。Mac 日志会显示双方 MAC 和会话。
-
-多端口雷电网桥不一定是物理独占链路，优先选择实际接线对应的 enX。未授权时 macOS 可能隐藏 MAC，界面显示“授权后读取本机 MAC”；不使用占位 MAC 发包。
-
 ## 接收实现
 
 - 系统 libpcap/BPF，`pcap_create`、immediate mode、4 MiB 内核缓冲，过滤 EtherType `0x88B5` 和本机发出的帧；独立收发句柄。MTU 1500，分片 payload 1444 字节。
 - 发现广播 DISCOVER，每 500 ms 重试；验证 OFFER 的 nonce、协议、raw/Float32 格式，绑定对端 MAC 和 session。START 发送三份。仅当前会话、当前源/目标 MAC 的数据进入重组。
-- 分片 CRC32、编号/偏移/总长/时间戳一致性校验，支持乱序和相同重复片。重组上限 16 条 / 8 MiB，50 ms 超时，不等待前一条缺片记录。完成高序号后忽略迟到低序号和重复记录。
+- 分片 CRC32、编号/偏移/总长/时间戳一致性校验，按偏移直接写入重组缓冲，复用不超过 256 KiB 的同尺寸缓冲，支持乱序和相同重复片。重组上限 16 条 / 8 MiB，50 ms 超时，不等待前一条缺片记录。完成高序号后忽略迟到低序号和重复记录。
 - 独立网络进程持续读取、重组；完整记录队列上限 64 条 / 8 MiB，拥塞时丢弃旧记录。通过匿名管道把完整记录及本地接收时间交给当前用户的渲染进程。渲染不会阻塞 BPF 读取。
 - OST/2 记录边界和内外 sequence 检查；只接受 raw Float32 LE，逐块 SHA256 校验，无压缩、HMAC 或密码认证。MAC/session 只用于过滤，不提供身份认证或加密。
 - 每 250 ms PING/PONG，3 秒无有效回应失活；RTT 来自同一台 Mac 的单调时钟回显，不将 Windows 时间戳直接减 Mac 时间当作单向延迟。PING 不确认音频，不触发重传。
@@ -34,6 +43,10 @@ open "dist/OmniStage spatial receiver.app"
 断开时停止用户渲染进程，特权捕获进程检测该 PID 消失后退出；App 意外退出也会关闭管道使捕获进程结束。不改变系统 IPv4/IPv6 配置，网络仍可用于其他应用。
 
 ## 缓冲与诊断
+
+已连接但无声时，先检查 Windows 发送静音和音量，再检查 Mac 默认输出设备和音量。断音时，对照 Windows 的过期、溢出计数与 Mac 同一时段的缺片、欠载记录。
+
+v0.2.0 的捕获、中继、管道转发和播放线程分别申请 Mach 实时调度。日志中搜索 `L2 Mach RT`，`verified` 表示系统回读参数与请求一致，`unverified` 表示未能确认。若请求被拒绝，线程继续使用 QoS 调度。
 
 默认开启「自适应缓冲与积压追赶」。欠载后目标每次增加 10 ms，每秒最多增加一次，额外缓冲最多 40 ms，界面目标不超过 100 ms。连续 10 秒无欠载后，目标每 5 秒降低 5 ms，直到恢复所选值。关闭此开关使用固定目标，积压超过上限时终止会话。
 
@@ -53,6 +66,8 @@ Windows 动态坐标转换为 `atan2(x,-z)` 方位角、`atan2(y,hypot(x,z))` �
 
 ```sh
 ./build.sh
+xcrun swiftc Sources/AudioScheduling.swift Tests/AudioSchedulingTests.swift -o .build/scheduling-tests
+.build/scheduling-tests
 .build/ost-l2-capture --test-relay
 .build/ost-receiver --test-recovery
 python3 Tests/l2_integration.py
