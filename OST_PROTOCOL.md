@@ -145,6 +145,6 @@ HEARTBEAT 含quanta、pcm_bytes。ERROR 含error字符串；错误或断线后�
 
 `timestamp_ns`是发送端单调时钟。Windows QPC和Mac单调时钟原点不同，**不可直接相减当单向网络延迟**。PING回显计算RTT（含两端用户态调度）；render_to_inject_ms是渲染进入到本机驱动注入完成，不能代表实际播放延迟。
 
-Windows 在解压目录运行 `.\OST-Gum-Batch.exe --selftest` 检查本机采集和合成数据。Mac 在仓库根目录运行 `./build.sh` 和 `python3 Tests/l2_integration.py` 检查接收管线。两项测试均无法证明音频已通过雷电送达。
+Windows 在解压目录运行 `.\OST-Gum-Batch.exe --selftest` 检查本机采集和合成数据。Mac 在仓库根目录运行 `./build.sh` 和 `.build/ost-l2-capture --test-relay` 检查中继队列。两项测试均无法证明音频已通过雷电送达。
 
 双端测试时先播放普通 PCM，再验证游戏对象。记录同一会话的 RTT、序号缺口、缺片超时、队列丢弃和播放欠载。正常停止后检查 END 的 `hash_match`。校验通过表示收到的累计 PCM 与发送端声明一致，播放端仍可能跳过过期音频。

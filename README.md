@@ -70,16 +70,16 @@ xcrun swiftc Sources/AudioScheduling.swift Tests/AudioSchedulingTests.swift -o .
 .build/scheduling-tests
 .build/ost-l2-capture --test-relay
 .build/ost-receiver --test-recovery
-python3 Tests/l2_integration.py
-python3 Tests/compare_wine_spatial.py  # 需要相邻目录 ../wine 中的配套 Wine 源码
+xcrun swiftc -I Sources/CZlib Sources/L2Protocol.swift Tests/L2ProtocolTests.swift -o .build/l2-protocol-tests -lz
+.build/l2-protocol-tests
 .build/ost-receiver --test-object-recovery
 .build/ost-receiver --test-bed-coverage
 .build/ost-l2-capture --list
 ```
 
-测试交叉使用随包 Python 实现验证 Swift 的分片格式、CRC、乱序/重复/超时、内存边界，并通过实际原生接收解码与 Core Audio 管线检查精确 Float32 位模式、缺口、END 丢失语义，以及 40 ms 目标 / 80 ms 积压上限下的播放追赶。此类本地测试不能代替 Windows–Mac 双端原始帧验收。
+原生测试覆盖线程调度、分片重组、CRC、乱序、重复片、超时、缓冲复用、对象恢复和静态声道渲染。双机雷电传输仍需实机验证。
 
-规范见 [OST_PROTOCOL.md](OST_PROTOCOL.md)，原始资料及校验器在 `Reference/OST-L2/`。旧 OST/1 代码仅留作历史回归，旧说明在 `Reference/OST/Legacy-README.md`，不用于当前 App 接入。
+当前规范见 [OST_PROTOCOL.md](OST_PROTOCOL.md)。`Reference/` 中的历史资料仅供对照，文中提及的旧脚本不随仓库提供。
 
 日志保存在 `~/Library/Logs/SpatialAudioReceiver/`；按 2 MiB 轮转、总量 10 MiB、保留 7 天，界面每 2 秒刷新且无动画。
 

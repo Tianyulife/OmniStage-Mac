@@ -41,12 +41,15 @@ import Foundation
     var reused:Data?
     for frame in nextFrames.reversed() { reused=try reuse.add(L2Fragment(frame),now:3.01) }
     try l2Require(retained==payload && reused==changed && reuse.bytes==0,"Reused buffer isolation")
+    print("PASS native L2 framing, CRC, reorder, duplicates, expiry, memory cap and buffer reuse")
+    guard CommandLine.arguments.count > 1 else { return }
+    try l2Require(CommandLine.arguments.count == 3, "Expected input and output fixture paths")
     let fixture=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1]))) as! [String:Any]
     let cross=L2Reassembler();var crossResult:Data?
     for text in fixture["frames"] as! [String] {crossResult=try cross.add(L2Fragment(Data(base64Encoded:text)!),now:3) ?? crossResult}
     try l2Require(crossResult==Data(base64Encoded:fixture["payload"] as! String),"Python to Swift framing")
     let out:[String:Any]=["frames":frames.map{$0.base64EncodedString()},"payload":payload.base64EncodedString()]
     try JSONSerialization.data(withJSONObject:out).write(to:URL(fileURLWithPath:CommandLine.arguments[2]))
-    print("PASS native CRC, reorder, duplicates, expiry, memory cap, no head-of-line blocking, Python frame compatibility")
+    print("PASS external frame compatibility")
  }
 }

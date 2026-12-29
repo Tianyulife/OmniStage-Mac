@@ -8,3 +8,6 @@ dist/
 *.pyc
 .env
 .env.local
+
+# Local reference and integration scripts
+*.py
