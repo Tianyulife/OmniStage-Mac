@@ -17,6 +17,9 @@ typedef struct {
     float *banks;
     _Atomic(int64_t) cursor;
     _Atomic(uint32_t) frames,peak[32];
+    uint32_t requestedFrames;
+    // One atomic snapshot per interval: upper 32 bits mismatches, lower 32 calls.
+    _Atomic(uint64_t) callbackStats;
     int64_t end;
 } OSTTimeline;
 static inline void ostFree(OSTTimeline *r){
@@ -30,12 +33,16 @@ static inline OSTTimeline *ostNew(int size,int n){
     r->banks=calloc((size_t)size*n*2,sizeof(float));
     if(!r->tags||!r->banks){ostFree(r);return NULL;}
     for(int i=0;i<size;i++)atomic_init(r->tags+i,0);
+    atomic_init(&r->callbackStats,0);
     atomic_init(&r->cursor,0);atomic_init(&r->frames,0);
     for(int i=0;i<n;i++)atomic_init(r->peak+i,0);
     return r;
 }
 static inline int64_t ostPos(OSTTimeline *r){return atomic_load(&r->cursor);}
 static inline uint32_t ostFrames(OSTTimeline *r){return atomic_load(&r->frames);}
+static inline uint64_t ostTakeCallbacks(OSTTimeline*r){
+    return atomic_exchange_explicit(&r->callbackStats,0,memory_order_acquire);
+}
 static inline void ostSeekTest(OSTTimeline*r,int64_t t){atomic_store(&r->cursor,t);}
 static inline float *ostBank(OSTTimeline*r,int i,int bank){
     return r->banks+((size_t)i*2+bank-1)*r->n;
@@ -81,6 +88,8 @@ static inline void ostConsume(OSTTimeline*r,AudioBufferList *list,uint32_t frame
     float peak[32]={0};
     int64_t base=ostPos(r);
     atomic_store(&r->frames,frames);
+    uint64_t mismatch=r->requestedFrames && frames!=r->requestedFrames;
+    atomic_fetch_add_explicit(&r->callbackStats,1+(mismatch<<32),memory_order_release);
     for(uint32_t k=0;k<frames;k++){
         int64_t t=base+k;
         int i=t%r->size;

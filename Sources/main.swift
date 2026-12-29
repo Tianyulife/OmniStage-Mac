@@ -413,7 +413,12 @@ let port=args.count > 2 ? UInt16(args[2]) ?? 47186 : 47186
     else if args.contains("--verify-only") { try verifyOST(host:host,port:port,key:args.contains("--l2-stdin") ? nil : try suppliedPairingKey()) }
     else if args.contains("--test-device-frames") {
         let output=try CoreOutput()
-        Thread.sleep(forTimeInterval:0.5)
+        let seconds=args.contains("--monitor-callbacks") ? 10 : 1
+        for _ in 0..<seconds {
+            Thread.sleep(forTimeInterval:1)
+            let stats=output.reportCallbacks()
+            try require(stats.count>0 && stats.mismatches==0,"Missing or mismatched HAL callbacks")
+        }
         let actual=output.callbackFrames
         try require(actual>0 && String(actual)==argument("--device-frames"),"Unexpected callback size \(actual)")
         log("HAL callback PASS frames=\(actual)")

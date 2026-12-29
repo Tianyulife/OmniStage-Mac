@@ -11,6 +11,13 @@ final class CoreOutput {
     let timeline:UnsafeMutablePointer<OSTTimeline>
     let channelCount=outputChannels
     var callbackFrames:UInt32 {ostFrames(timeline)}
+    func reportCallbacks() -> (count:UInt32, mismatches:UInt32) {
+        let stats=ostTakeCallbacks(timeline)
+        let count=UInt32(truncatingIfNeeded:stats), mismatches=UInt32(stats>>32)
+        let latest=count == 0 ? 0 : callbackFrames
+        log("HAL callbacks frames=\(latest) count=\(count) mismatches=\(mismatches) requested=\(timeline.pointee.requestedFrames)")
+        return (count,mismatches)
+    }
     var cursor:Int64 {
         get { position() }
         set { precondition(unit == nil); ostSeekTest(timeline,newValue) }
@@ -28,10 +35,12 @@ final class CoreOutput {
         try check(AudioUnitSetProperty(unit,kAudioOutputUnitProperty_EnableIO,kAudioUnitScope_Input,1,&disabled,4),"disable HAL input")
         try check(AudioUnitSetProperty(unit,kAudioOutputUnitProperty_CurrentDevice,kAudioUnitScope_Global,0,&device,deviceBytes),"bind HAL device")
         // Request the period from the process that owns the HAL output unit.
-        if let raw=argument("--device-frames") {
-            guard var requested=UInt32(raw), requested==256 || requested==512 else {
-                throw Failure("--device-frames requires 256 or 512")
+        let defaultFrames = CommandLine.arguments.contains("--l2-stdin") ? String(OutputBuffer.defaultFrames) : nil
+        if let raw=argument("--device-frames") ?? defaultFrames {
+            guard var requested=UInt32(raw), OutputBuffer.options.contains(Int(requested)) else {
+                throw Failure("--device-frames requires 32, 64, 128, 256 or 512")
             }
+            timeline.pointee.requestedFrames=requested
             var key=AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyBufferFrameSize,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
             let status=AudioObjectSetPropertyData(device,&key,0,nil,4,&requested)
             if status != noErr {log("HAL buffer request \(requested) rejected (OSStatus \(status)), using device setting")}

@@ -95,9 +95,10 @@ final class Receiver {
     private var meters=InputMeters()
     private var margin=BufferMargin()
     private let baseBuffer:Double = {
-        let fallback=CommandLine.arguments.contains("--l2-stdin") ? 40.0 : 100.0
+        let isL2=CommandLine.arguments.contains("--l2-stdin")
+        let fallback=isL2 ? Double(OutputBuffer.defaultPlaybackMS) : 100.0
         let requested=Double(argument("--buffer-ms") ?? "") ?? fallback
-        return (requested.isFinite ? max(20,min(200,requested)) : fallback)/1000
+        return (requested.isFinite ? max(isL2 ? 5 : 20,min(200,requested)) : fallback)/1000
     }()
     var targetBuffer:Double {baseBuffer+Double(margin.extraMS)/1000}
     private func missedDeadline(l2:Bool, fallback:Double)->Double {
@@ -269,7 +270,7 @@ final class Receiver {
                     }
                     if s.started {
                         let lead=Double(s.nextOutput-cursor)/outputSampleRate
-                        if lead>0 && lead<0.015 {
+                        if lead>0 && lead<min(0.015,targetBuffer*0.75) {
                             if !s.lowBufferActive { lowBufferEvents += 1; log("Low buffer warning lead_ms=\(String(format:"%.2f",lead*1000)); no underrun and no reset") }
                             s.lowBufferActive=true
                         } else { s.lowBufferActive=false }
@@ -321,6 +322,7 @@ final class Receiver {
                     s.nextOutput += Int64(produced)
                     if processingStart-statsStart >= 1 {
                         let now=ProcessInfo.processInfo.systemUptime, elapsed=max(0.001,now-statsStart)
+                        _ = output.reportCallbacks()
                         let senderAgeText=senderQueueMS.map{String(format:"%.2f",$0)} ?? "unknown"
                         log("Diagnostics session=\(hello["session_id"] ?? "unknown") seq=\(record.sequence) stream=\(id) start_frame=\(start) sender_queue_age_ms=\(senderAgeText) receive_queue_ms=\(String(format:"%.1f",receiveQueueMS)) network_bytes_per_sec=\(Int(Double(statsBytes)/elapsed)) quantum_hz=\(String(format:"%.1f",Double(statsQuanta)/elapsed)) objects=\(objects.count) underruns=\(underruns) low_buffer_events=\(lowBufferEvents) overruns=\(overruns) \(skipMetrics)")
                         statsStart=now; statsBytes=0; statsQuanta=0

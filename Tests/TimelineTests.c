@@ -19,6 +19,7 @@ static void *writer(void *arg){
 }
 int main(){
     r=ostNew(2048,N);assert(r);
+    r->requestedFrames=frames;
     pthread_t thread;
     assert(!pthread_create(&thread,NULL,writer,NULL));
     float samples[frames*N];
@@ -33,6 +34,11 @@ int main(){
     ostConsume(r,&b,frames);
     for(int i=0;i<frames*N;i++)assert(samples[i]==0);
     assert(ostFrames(r)==frames && ostPeak(r,2,true)>0 && ostPeak(r,2,false)==0);
+    assert(ostTakeCallbacks(r)==loops+1);
+    ostConsume(r,&b,32);
+    ostConsume(r,&b,frames);
+    assert(ostTakeCallbacks(r)==((1ULL<<32)|2));
+    assert(ostTakeCallbacks(r)==0);
     ostFree(r);
     puts("PASS 8000 concurrent blocks, eight channels, mixing, wrap, stale rejection and empty silence");
 }

@@ -4,6 +4,8 @@ import AppKit
 import CoreAudio
 import Darwin
 
+private let playbackBufferOptions = [5,10,20,30,40,60,100]
+
 struct OutputInfo {
     var name="读取默认输出…", labels=[String](), rate:Double=48000
     static let names:[UInt32:String]=[1:"L",2:"R",3:"C",4:"LFE",5:"Ls",6:"Rs",10:"Ls",11:"Rs",33:"Lrs",34:"Rrs",13:"Ltf",15:"Rtf",16:"Ltr",18:"Rtr",49:"Ltm",51:"Rtm"]
@@ -39,13 +41,15 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
     private static let fieldPattern=try! NSRegularExpression(pattern:"([a-z][a-z0-9_]*)=([^ ]+)")
     @Published var reconnect=false
     @Published var catchupPlayout=true
-    @Published var deviceFrames:Int = UserDefaults.standard.integer(forKey:"OST.L2.deviceFrames")==256 ? 256 : 512 {
+    @Published var deviceFrames:Int = OutputBuffer.restored(UserDefaults.standard.integer(forKey:"OST.L2.deviceFrames")) {
         didSet { UserDefaults.standard.set(deviceFrames,forKey:"OST.L2.deviceFrames") }
     }
     @Published var actualFrames:Int?
+    @Published var callbackSummary=""
+    @Published var callbackWarning=false
     @Published var bufferMS:Int = {
         let value=UserDefaults.standard.integer(forKey:"OST.L2.bufferMS")
-        return [20,30,40,60,100].contains(value) ? value : 40
+        return playbackBufferOptions.contains(value) ? value : OutputBuffer.defaultPlaybackMS
     }()
     @Published var l2Devices=(try? l2Interfaces()) ?? []
     @Published var selectedInterface=UserDefaults.standard.string(forKey:"OST.L2.interface") ?? ""
@@ -122,7 +126,7 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
         guard let helper=Bundle.main.url(forAuxiliaryExecutable:"ost-receiver"),
               let capture=Bundle.main.url(forAuxiliaryExecutable:"ost-l2-capture") else {validationFailure("接收引擎缺失，请重新构建");running=false;return}
         let task=Process(),pipe=Pipe(),input=Pipe()
-        actualFrames=nil
+        actualFrames=nil; callbackSummary=""; callbackWarning=false
         task.executableURL=helper;task.arguments=["--l2-stdin","--buffer-ms",String(bufferMS),"--device-frames",String(deviceFrames)]+(catchupPlayout ? [] : ["--strict-playout"])
         task.standardOutput=pipe;task.standardError=pipe;task.standardInput=input
         pending=Data();process=task
@@ -204,7 +208,17 @@ struct LogLine: Identifiable { let id=UUID(); let text:String; let error:Bool }
             if line.contains("L2 BPF interface="),let mac=line.components(separatedBy:"local_mac=").last?.components(separatedBy:";").first {localMAC=mac}
             if line.contains("L2 connected peer_mac="),let mac=line.components(separatedBy:"peer_mac=").last?.components(separatedBy:" ").first {peerMAC=mac}
             if line.contains("等待发送端确认") { state="等待 Windows 确认"; detail="请在 Windows 点击「确认连接并发送」" }
+            if line.contains("HAL callbacks ") {
+                let fields=line.split(separator:" ")
+                func number(_ key:String) -> Int {
+                    fields.first(where:{$0.hasPrefix(key)}).flatMap {Int($0.dropFirst(key.count))} ?? 0
+                }
+                let latest=number("frames="), count=number("count="), misses=number("mismatches=")
+                callbackWarning=count==0 || misses>0 || latest != deviceFrames
+                callbackSummary=count==0 ? "未检测到输出回调" : "实测 \(latest) 帧 · \(count) 次回调 · \(misses) 次不符"
+            }
             if line.contains("HAL latency ") {
+                callbackSummary=""
                 actualFrames=line.split(separator:" ").first(where:{$0.hasPrefix("hal_buffer_frames=")}).flatMap {Int($0.dropFirst("hal_buffer_frames=".count))}
             }
             if line.contains("Output reconfigured") { output=OutputInfo.read() }
@@ -276,20 +290,21 @@ struct ReceiverView:View {
                 VStack(alignment:.leading,spacing:6) {
                     Text("播放缓冲 · 毫秒").font(.system(size:12,weight:.semibold))
                     Picker("播放缓冲",selection:$model.bufferMS) {
-                        ForEach([20,30,40,60,100],id: \.self) { ms in Text("\(ms)").tag(ms) }
+                        ForEach(playbackBufferOptions,id: \.self) { ms in Text("\(ms)").tag(ms) }
                     }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(maxWidth:.infinity).disabled(model.running)
                     Text("连接后生效 · 低缓冲对抖动更敏感").font(.system(size:10)).foregroundStyle(.secondary)
                 }
                 VStack(alignment:.leading,spacing:6) {
                     Text("Mac 输出缓冲 · 帧").font(.system(size:12,weight:.semibold))
                     Picker("Mac 输出缓冲",selection:$model.deviceFrames) {
-                        Text("256 帧").tag(256)
-                        Text("512 帧").tag(512)
+                        ForEach(OutputBuffer.options,id: \.self) { frames in Text("\(frames)").tag(frames) }
                     }.pickerStyle(.segmented).labelsHidden().controlSize(.small).disabled(model.running)
-                    if model.running,let actual=model.actualFrames {
-                        Text("设备实际缓冲 \(actual) 帧").font(.system(size:11)).foregroundStyle(actual==model.deviceFrames ? Color.secondary : Color.orange)
+                    if model.running,!model.callbackSummary.isEmpty {
+                        Text(model.callbackSummary).font(.system(size:11)).foregroundStyle(model.callbackWarning ? Color.orange : Color.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    } else if model.running,let actual=model.actualFrames {
+                        Text("启动时设备报告 \(actual) 帧").font(.system(size:11)).foregroundStyle(actual==model.deviceFrames ? Color.secondary : Color.orange)
                     } else {
-                        Text("256 帧延迟更低，512 帧更能容忍抖动").font(.system(size:10)).foregroundStyle(.secondary)
+                        Text("帧数越低，回调越频繁。断音时请调高。").font(.system(size:10)).foregroundStyle(.secondary)
                     }
                 }
                 Toggle("自适应缓冲与积压追赶",isOn:$model.catchupPlayout).font(.system(size:12)).toggleStyle(.switch).controlSize(.small).disabled(model.running)
