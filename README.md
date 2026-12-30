@@ -2,8 +2,9 @@
 
 **[下载 Mac v0.5.0 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.5.0/OmniStage-Mac-0.5.0-arm64.dmg)**
 
-**请配套使用 [Windows v1.4.0 x64](https://github.com/Tianyulife/OmniStage-Windows/releases/tag/v1.4.0)**。发送端需要 Npcap 和 `audioeng.dll` 10.0.26100.10248，普通 PCM 也有此要求。仍使用 Windows v1.3.0 的用户请保留 [Mac v0.4.0](https://github.com/Tianyulife/OmniStage-Mac/releases/tag/v0.4.0)。
+**请配套使用 [Windows v1.4.0 x64](https://github.com/Tianyulife/OmniStage-Windows/releases/tag/v1.4.0)**。发送端需要 Npcap 和 `audioeng.dll` 10.0.26100.10248，普通 PCM 也有此要求。请同步升级两端。
 
+- 播放会话期间抑制 App Nap 和系统空闲睡眠，断开后自动释放。允许显示器休眠，锁屏触发系统睡眠时音频仍可能中断。
 - PCM 和空间对象统一按 audiodg 回调入口的 QPC 时间戳对齐，取消对象先到时最多 15 ms 的额外预留。
 - 保留设备时钟漂移补偿、对象独立恢复和用户设置的播放缓冲。
 - 接收端检查 `audiodg-callback-v1`，拒绝旧版发送端。日志中搜索 `Dual sync` 可查看比较次数和最大偏差（输出帧）。

@@ -170,6 +170,10 @@ final class Receiver {
         // Sender format spellings are checked from the real HELLO before accepting PCM.
         guard let format = hello["pcm_format"] as? String else { throw Failure("Missing PCM format") }
         try require(["f32le","float32le","float32_le","float32-le"].contains(format.lowercased()),"Unsupported PCM format: \(format)")
+        // userInitiated suppresses App Nap and idle system sleep, but allows display sleep.
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiated, reason: "OmniStage audio playback")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         log("HELLO \(hello)")
         var timeout = timeval(tv_sec:10,tv_usec:0)
         setsockopt(wire.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,socklen_t(MemoryLayout<timeval>.size))
