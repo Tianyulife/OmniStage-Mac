@@ -6,9 +6,9 @@
 
 [Windows v1.3.0](https://github.com/Tianyulife/OmniStage-Windows) 使用原生 C++ 采集和 Npcap 批量发送。同一音频周期的分片可批量提交给驱动，每帧仍使用下述 OST-L2/1 格式。
 
-当 HELLO 声明 `independent_pcm_stream=1` 时，流 1 为普通 PCM，其他流为空间对象流。接收端按共享 QPC 时间轴对齐各流。对象流可省略空闲时段，恢复时单独重新对齐，不重置 PCM 流。
+HELLO 必须声明 `independent_pcm_stream=1` 和 `timing_model=audiodg-callback-v1`。两路都以回调进入时间作为 QPC，接收端不增加单独的 PCM 等待时间。流 1 为普通 PCM，其他流为空间对象流。接收端按共享 QPC 时间轴对齐各流。对象流可省略空闲时段，恢复时单独重新对齐，不重置 PCM 流。
 
-Mac v0.4.0 使用系统 libpcap / BPF 收发。独立捕获进程完成分片重组，用户进程通过 AUSpatialMixer 和 Core Audio HALOutput 渲染。两端运行均无需 Python。
+Mac v0.5.0 使用系统 libpcap / BPF 收发。独立捕获进程完成分片重组，用户进程通过 AUSpatialMixer 和 Core Audio HALOutput 渲染。两端运行均无需 Python。
 
 参考 anemll-thunderbolt-BFP 的原始帧/libpcap测试架构；该项目原来仍构造IP/UDP，本实现按要求删除这两层，并非与其原始UDP封装兼容。参考：[项目](https://github.com/Anemll/anemll-thunderbolt-BFP)、[Npcap API](https://npcap.com/guide/npcap-api.html)、[immediate mode](https://npcap.com/guide/wpcap/pcap_set_immediate_mode.html)。
 
@@ -108,7 +108,7 @@ QUANTUM 的JSON字段：
 | frames | 此周期每个对象的帧数，当前通常480，最大2048 |
 | sample_rate | 当前48000 |
 | qpc | 渲染周期进入时QPC，十进制字符串 |
-| capture_qpc | 捕获完成时QPC，十进制字符串 |
+| capture_qpc | 捕获完成时 QPC，必填十进制字符串，不得早于回调入口时间 |
 | sender_queue_age_ms | 捕获完成至开始编码的时间，毫秒，仅诊断 |
 | objects | 对象描述数组，各对象音频在同一start_frame同时开始 |
 | events | 对象生命周期事件数组 |

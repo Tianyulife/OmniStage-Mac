@@ -1,16 +1,14 @@
-# OmniStage Mac · v0.4.0
+# OmniStage Mac · v0.5.0 共享回调时钟版
 
-原生 Mac App 通过雷电原始 Ethernet 帧接收 Windows 普通 PCM 和空间音频对象，经 Apple AUSpatialMixer 和 Core Audio HALOutput 输出到系统默认设备。当前界面只提供 **OST-L2/1**；没有 IP、TCP/UDP、端口、mDNS 或配对密钥入口，不会自动回退 Wi-Fi。
+**[下载 Mac v0.5.0 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.5.0/OmniStage-Mac-0.5.0-arm64.dmg)**
 
-**[下载 Mac v0.4.0 DMG](https://github.com/Tianyulife/OmniStage-Mac/releases/download/v0.4.0/OmniStage-Mac-0.4.0-arm64.dmg)** · [下载 Windows v1.3.0 x64 ZIP](https://github.com/Tianyulife/OmniStage-Windows/releases/download/v1.3.0/OmniStage-Gum-x64.zip) · [Windows 使用说明](https://github.com/Tianyulife/OmniStage-Windows/blob/main/docs/使用说明.md)
+**请配套使用 [Windows v1.4.0 x64](https://github.com/Tianyulife/OmniStage-Windows/releases/tag/v1.4.0)**。发送端需要 Npcap 和 `audioeng.dll` 10.0.26100.10248，普通 PCM 也有此要求。仍使用 Windows v1.3.0 的用户请保留 [Mac v0.4.0](https://github.com/Tianyulife/OmniStage-Mac/releases/tag/v0.4.0)。
 
-## v0.4.0 更新
+- PCM 和空间对象统一按 audiodg 回调入口的 QPC 时间戳对齐，取消对象先到时最多 15 ms 的额外预留。
+- 保留设备时钟漂移补偿、对象独立恢复和用户设置的播放缓冲。
+- 接收端检查 `audiodg-callback-v1`，拒绝旧版发送端。日志中搜索 `Dual sync` 可查看比较次数和最大偏差（输出帧）。
 
-- 支持 Windows v1.3.0 的独立 PCM 流。空间对象优先跟随普通 PCM 的时间轴，通过微调重采样速率校正漂移。
-- 对象流暂停后可单独恢复。对象先到时，根据采集时间差为 PCM 预留最多 15 ms。
-- 诊断日志中搜索 `Dual sync` 可查看同步比较次数、最大偏差（输出帧）和 PCM 读取时差。
-
-升级时退出旧版，用 DMG 中的应用替换旧应用。已保存的缓冲设置会保留。发送端未声明独立 PCM 流时沿用原播放逻辑。
+从源码运行 `./build-app.sh` 生成应用。
 
 ## 安装与连接
 
@@ -24,7 +22,7 @@
 3. 选择播放缓冲（默认 10 ms，可选 5/10/20/30/40/60/100 ms），再选择 Mac 输出缓冲（可选 32/64/128/256/512 帧，默认 64 帧）。升级会保留已保存的档位，断开后可修改。48 kHz 下这五档的回调周期依次约为 0.67、1.33、2.67、5.33 和 10.67 ms。连接时先显示设备报告值。播放期间约每秒统计一次实际回调，界面显示实测帧数，发生不匹配时显示次数。橙色表示回调缺失或帧数不符。日志可搜索 `HAL callbacks`。此设置不改变发送端每包帧数。点击连接，系统弹出管理员授权。BPF 捕获进程需要此权限；界面及空间渲染进程仍以当前用户运行，不修改 `/dev/bpf*` 权限，不安装常驻服务。
 4. 在 Windows 核对 Mac 接收端 MAC 后，点击“确认连接并发送”。Mac 日志会显示双方 MAC 和会话。
 
-5. 播放音频确认有声。如需游戏空间对象，在 Windows 停止监听、启用游戏对象模式，再重新监听并连接。播放支持空间音效的内容，确认发送端显示“空间对象 + PCM”。对象采集的系统版本要求见 Windows 使用说明。不满足要求时可关闭对象模式使用普通 PCM。
+5. 播放音频确认有声。如需游戏空间对象，在 Windows 停止监听、启用游戏对象模式，再重新监听并连接。播放支持空间音效的内容，确认发送端显示“空间对象 + PCM”。关闭对象模式后仍需匹配上述音频引擎版本。
 
 多端口雷电网桥不一定是物理独占链路，优先选择实际接线对应的 enX。未授权时 macOS 可能隐藏 MAC，界面显示“授权后读取本机 MAC”；不使用占位 MAC 发包。
 
@@ -54,7 +52,7 @@ open "dist/OmniStage spatial receiver.app"
 
 已连接但无声时，先检查 Windows 发送静音和音量，再检查 Mac 默认输出设备和音量。断音时，对照 Windows 的过期、溢出计数与 Mac 同一时段的缺片、欠载记录。
 
-v0.4.0 的捕获、中继、管道转发和播放线程分别申请 Mach 实时调度。日志中搜索 `L2 Mach RT`，`verified` 表示系统回读参数与请求一致，`unverified` 表示未能确认。若请求被拒绝，线程继续使用 QoS 调度。
+捕获、中继、管道转发和播放线程分别申请 Mach 实时调度。日志中搜索 `L2 Mach RT`，`verified` 表示系统回读参数与请求一致，`unverified` 表示未能确认。若请求被拒绝，线程继续使用 QoS 调度。
 
 默认开启「自适应缓冲与积压追赶」。欠载后目标每次增加 10 ms，每秒最多增加一次，额外缓冲最多 40 ms，界面目标不超过 100 ms。连续 10 秒无欠载后，目标每 5 秒降低 5 ms，直到恢复所选值。关闭此开关使用固定目标，积压超过上限时终止会话。
 
